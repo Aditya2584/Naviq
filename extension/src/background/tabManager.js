@@ -1,13 +1,10 @@
 /**
  * Reusable Chrome tab management module for Naviq.
- * Uses only chrome.tabs.create, which does not require the broad "tabs" permission.
+ * Uses chrome.tabs.create, which does not require the broad "tabs" permission.
+ * Stateless across service worker restarts; only coalesces concurrent in-flight calls.
  */
 
-const DUPLICATE_COOLDOWN_MS = 1000;
-
 let inFlightCreation = null;
-let lastCreatedUrl = null;
-let lastCreatedAt = 0;
 
 /**
  * Validates that a URL string is a safe http/https URL.
@@ -35,23 +32,23 @@ function validateHttpUrl(rawUrl) {
 
 /**
  * Opens a new browser tab at the specified URL.
- * Prevents duplicate tab creation from concurrent or rapid repeated calls.
+ * Coalesces concurrent in-flight calls within the same active execution turn
+ * without relying on persistent service worker memory.
  *
  * @param {string} rawUrl
  * @param {{ active?: boolean }} [options]
- * @returns {Promise<{ tabId: number, url: string, deduplicated: boolean }>}
+ * @returns {Promise<{ tabId: number, url: string }>}
  */
 export async function openTab(rawUrl, options = {}) {
+  if (typeof chrome === 'undefined' || !chrome.tabs?.create) {
+    throw new Error('Chrome tabs API is unavailable.');
+  }
+
   const targetUrl = validateHttpUrl(rawUrl);
 
   if (inFlightCreation) {
-    console.info('[Naviq][TabManager] Tab creation already in progress; reusing pending request.');
+    console.info('[Naviq][TabManager] Tab creation already in progress; coalescing request.');
     return inFlightCreation;
-  }
-
-  const now = Date.now();
-  if (lastCreatedUrl === targetUrl && now - lastCreatedAt < DUPLICATE_COOLDOWN_MS) {
-    throw new Error('Duplicate tab request ignored. Please wait a moment before trying again.');
   }
 
   inFlightCreation = (async () => {
@@ -61,12 +58,9 @@ export async function openTab(rawUrl, options = {}) {
         active: options.active ?? true,
       });
 
-      if (!tab || typeof tab.id !== 'number') {
+      if (!tab || typeof tab.id !== 'number' || tab.id < 0) {
         throw new Error('Chrome did not return a valid tab ID.');
       }
-
-      lastCreatedUrl = targetUrl;
-      lastCreatedAt = Date.now();
 
       const resolvedUrl = tab.url || tab.pendingUrl || targetUrl;
       console.info('[Naviq][TabManager] Created tab:', { tabId: tab.id, url: resolvedUrl });
@@ -74,7 +68,6 @@ export async function openTab(rawUrl, options = {}) {
       return {
         tabId: tab.id,
         url: resolvedUrl,
-        deduplicated: false,
       };
     } catch (error) {
       console.error('[Naviq][TabManager] Failed to create tab:', error);

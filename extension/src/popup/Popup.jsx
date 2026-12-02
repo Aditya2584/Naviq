@@ -1,49 +1,61 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Header from '../components/Header.jsx';
 import Footer from '../components/Footer.jsx';
-import { DEFAULT_TARGET_URL, MESSAGE_TYPES } from '../shared/messages.js';
+import {
+  DEFAULT_TARGET_URL,
+  MESSAGE_TYPES,
+  createErrorResponse,
+} from '../shared/messages.js';
 
 /**
  * Sends a structured message to the Naviq background service worker.
+ * Always resolves with the standard { success, data, error } envelope.
+ *
  * @param {string} type
  * @param {object} payload
- * @returns {Promise<{ ok: boolean, data?: any, error?: string }>}
+ * @returns {Promise<{ success: boolean, data: object | null, error: string | null }>}
  */
 function sendMessageToBackground(type, payload) {
   return new Promise((resolve) => {
     if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
-      resolve({
-        ok: false,
-        error: 'Chrome extension runtime is unavailable in this context.',
-      });
+      resolve(
+        createErrorResponse('Chrome extension runtime is unavailable in this context.')
+      );
       return;
     }
 
     try {
       chrome.runtime.sendMessage({ type, payload }, (response) => {
         if (chrome.runtime.lastError) {
-          resolve({
-            ok: false,
-            error: chrome.runtime.lastError.message || 'Background communication error.',
-          });
+          resolve(
+            createErrorResponse(
+              chrome.runtime.lastError.message || 'Background communication error.'
+            )
+          );
           return;
         }
 
-        if (!response || typeof response !== 'object') {
-          resolve({
-            ok: false,
-            error: 'No valid response received from background service worker.',
-          });
+        if (
+          !response ||
+          typeof response !== 'object' ||
+          typeof response.success !== 'boolean'
+        ) {
+          resolve(
+            createErrorResponse(
+              'No valid response received from background service worker.'
+            )
+          );
           return;
         }
 
         resolve(response);
       });
     } catch (error) {
-      resolve({
-        ok: false,
-        error: error?.message || 'Failed to send message to background service worker.',
-      });
+      resolve(
+        createErrorResponse(
+          error?.message || 'Failed to send message to background service worker.'
+        )
+      );
     }
   });
 }
@@ -52,6 +64,7 @@ export default function Popup() {
   const [instruction, setInstruction] = useState('');
   const [status, setStatus] = useState('ready');
   const [feedback, setFeedback] = useState(null);
+  const isSubmittingRef = useRef(false);
 
   const trimmedInstruction = instruction.trim();
   const isOpening = status === 'opening';
@@ -66,28 +79,45 @@ export default function Popup() {
   };
 
   const handleStartTask = async () => {
-    if (isButtonDisabled) return;
+    if (isSubmittingRef.current || isOpening) return;
 
-    setStatus('opening');
-    setFeedback(null);
-
-    const response = await sendMessageToBackground(MESSAGE_TYPES.OPEN_BROWSER_TAB, {
-      url: DEFAULT_TARGET_URL,
-      task: trimmedInstruction,
-    });
-
-    if (response.ok) {
-      setStatus('success');
-      setFeedback({
-        title: 'Browser opened successfully',
-        detail: `Opened ${response.data?.url || DEFAULT_TARGET_URL} (Tab #${response.data?.tabId}). Task execution will be available in later phases.`,
-      });
-    } else {
+    if (trimmedInstruction.length === 0) {
       setStatus('error');
       setFeedback({
         title: 'Failed to open browser',
-        detail: response.error || 'An unexpected error occurred.',
+        detail: 'Please enter a task instruction before starting.',
       });
+      return;
+    }
+
+    isSubmittingRef.current = true;
+    setStatus('opening');
+    setFeedback(null);
+
+    try {
+      const response = await sendMessageToBackground(
+        MESSAGE_TYPES.OPEN_BROWSER_TAB,
+        {
+          url: DEFAULT_TARGET_URL,
+          task: trimmedInstruction,
+        }
+      );
+
+      if (response.success) {
+        setStatus('success');
+        setFeedback({
+          title: 'Browser opened successfully',
+          detail: `Opened ${response.data?.url || DEFAULT_TARGET_URL} (Tab #${response.data?.tabId}). Task execution will be available in later phases.`,
+        });
+      } else {
+        setStatus('error');
+        setFeedback({
+          title: 'Failed to open browser',
+          detail: response.error || 'An unexpected error occurred.',
+        });
+      }
+    } finally {
+      isSubmittingRef.current = false;
     }
   };
 
