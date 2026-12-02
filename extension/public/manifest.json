@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Naviq",
+  "version": "0.1.0",
+  "description": "Your AI-powered browser assistant for natural-language web workflows.",
+  "action": {
+    "default_popup": "index.html",
+    "default_title": "Naviq"
+  },
+  "background": {
+    "service_worker": "background/serviceWorker.js",
+    "type": "module"
+  }
+}
