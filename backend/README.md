@@ -82,6 +82,23 @@ Configure locally in `backend/.env` (see `.env.example`):
   - Disabled in production unless `ENABLE_AI_TEST_ENDPOINT=true`.
 - **Limitation:** Multi-turn clarification relies on explicit caller-provided `intent` state (no persistent conversation memory or database history in Phase 4.3).
 
+## Browser Action Planning Engine
+
+- **Planning Service (`backend/src/services/actionPlannerService.js`):** Converts a `READY` intent and optional Phase 2 `pageContext` into a validated `actionPlanSchema` using `action-planning@1.0.0`.
+- **Supported Action Types:** `CLICK`, `TYPE`, `CLEAR`, `FOCUS`, `SCROLL`, `SCROLL_INTO_VIEW`, `NAVIGATE`, `BACK`, `FORWARD`, `RELOAD` (aligned 1:1 with Phase 2 extension executor).
+- **Target Strategy:** Semantic target descriptions only (`accessibleName`, `text`, `placeholder`, `role`, `name`, `category`, `contextDescription`); CSS selectors, XPath, and executable code are rejected.
+- **Plan Validation & Safety (`backend/src/services/planValidator.js`):** Enforces sequential `stepNumber`, non-duplicate/non-contradictory actions, valid HTTP(S) URLs, password blocking, deterministic `HIGH`/`CRITICAL` risk classification, and stops planning at the `APPROVAL_REQUIRED` boundary (`AWAITING_APPROVAL`).
+- **Development Endpoint:** `POST /api/ai/plan-test` (`{ "intent": { ... }, "pageContext": null }`), disabled in production unless `ENABLE_AI_TEST_ENDPOINT=true`.
+
+## Plan Safety, Risk Assessment & Integrity Engine
+
+- **Independent Validator (`backend/src/services/planSafetyService.js`):** Every generated or submitted plan is checked for structural validity, Phase 2 executor compatibility, logical ordering, and safety before any future execution handoff.
+- **Deterministic Risk Assessment (`backend/src/services/riskAssessmentService.js`):** Classifies actions as `LOW`, `MEDIUM`, `HIGH`, or `CRITICAL` based on action type, target context, reversibility, and external state impact. Always picks the stricter of model vs deterministic risk and flags discrepancies.
+- **Approval Policy:** `HIGH` and `CRITICAL` actions require explicit user approval (`userApproved` is always `false` at planning/validation time). `APPROVED_FOR_REVIEW` means the plan passed structural/safety checks—**not** that the user approved execution.
+- **Overall Safety Statuses:** `APPROVED_FOR_REVIEW`, `APPROVAL_REQUIRED`, `NEEDS_CLARIFICATION`, `BLOCKED`, `INVALID`.
+- **Plan Integrity (`backend/src/utils/planIntegrity.js`):** Computes a canonical SHA-256 hash over plan goal, status, and ordered action definitions to detect post-validation mutations before future execution handoff (not authentication/authorization).
+- **Development Endpoint:** `POST /api/ai/validate-plan-test` (`{ "plan": { ... }, "pageContext": null }`) runs deterministic validation without calling Gemini.
+
 ## Commands
 
 ```bash

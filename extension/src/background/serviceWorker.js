@@ -32,19 +32,29 @@ import {
   restoreBackendSessionIfPresent,
   startTestSession,
 } from './backendSocketManager.js';
+import {
+  getActiveTaskState,
+  handleClarifyTask,
+  handleSubmitTask,
+  recoverTaskStateOnStartup,
+  resetActiveTaskState,
+} from './taskStateManager.js';
 
 chrome.runtime.onInstalled.addListener((details) => {
   console.info('[Naviq][SW] Extension installed/updated:', details.reason);
   restoreBackendSessionIfPresent();
+  recoverTaskStateOnStartup();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   console.info('[Naviq][SW] Browser startup detected.');
   restoreBackendSessionIfPresent();
+  recoverTaskStateOnStartup();
 });
 
-// Attempt session restoration when an idle MV3 service worker wakes up
+// Attempt session and task state restoration when an idle MV3 service worker wakes up
 restoreBackendSessionIfPresent();
+recoverTaskStateOnStartup();
 
 function isValidMessage(message) {
   return (
@@ -282,6 +292,76 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         .then((res) => sendResponse(createSuccessResponse(res)))
         .catch((err) =>
           sendResponse(createErrorResponse(err?.message || 'End session failed.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.TASK_GET_STATE) {
+      getActiveTaskState()
+        .then((state) => sendResponse(createSuccessResponse(state)))
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Failed to read task state.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.TASK_SUBMIT) {
+      const payload =
+        typeof message.payload === 'object' && message.payload !== null
+          ? message.payload
+          : {};
+      handleSubmitTask({
+        instruction: payload.instruction,
+        pageContext: payload.pageContext ?? null,
+      })
+        .then((res) => {
+          if (res.success) {
+            sendResponse(createSuccessResponse(res.data));
+          } else {
+            sendResponse({
+              success: false,
+              data: res.data || null,
+              error: res.error || 'Task submission failed.',
+            });
+          }
+        })
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Task submission failed.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.TASK_CLARIFY) {
+      const payload =
+        typeof message.payload === 'object' && message.payload !== null
+          ? message.payload
+          : {};
+      handleClarifyTask({
+        response: payload.response,
+        pageContext: payload.pageContext ?? null,
+      })
+        .then((res) => {
+          if (res.success) {
+            sendResponse(createSuccessResponse(res.data));
+          } else {
+            sendResponse({
+              success: false,
+              data: res.data || null,
+              error: res.error || 'Clarification failed.',
+            });
+          }
+        })
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Clarification failed.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.TASK_RESET) {
+      resetActiveTaskState()
+        .then((state) => sendResponse(createSuccessResponse(state)))
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Failed to reset task.'))
         );
       return true;
     }

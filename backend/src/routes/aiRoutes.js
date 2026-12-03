@@ -10,6 +10,10 @@ import {
   clarifyTestRequestSchema,
   understandTestRequestSchema,
 } from '../utils/intentSchemas.js';
+import {
+  planTestRequestSchema,
+  validatePlanTestRequestSchema,
+} from '../utils/planSchemas.js';
 
 export function createAiRouter(config, deps = {}) {
   const router = Router();
@@ -49,6 +53,24 @@ export function createAiRouter(config, deps = {}) {
       body: clarifyTestRequestSchema,
     }),
     controller.clarifyTest
+  );
+
+  router.post(
+    '/plan-test',
+    validateRequest({
+      query: emptyObjectSchema,
+      body: planTestRequestSchema,
+    }),
+    controller.planTest
+  );
+
+  router.post(
+    '/validate-plan-test',
+    validateRequest({
+      query: emptyObjectSchema,
+      body: validatePlanTestRequestSchema,
+    }),
+    controller.validatePlanTest
   );
 
   return router;

@@ -42,6 +42,14 @@ export const aiTestResponseSchema = z
   })
   .strict();
 
+export const taskSubmitRequestSchema = z
+  .object({
+    taskId: safeNonEmptyString({ min: 4, max: 80, field: 'taskId' }),
+    instruction: safeNonEmptyString({ min: 1, max: 2000, field: 'instruction' }),
+    pageContext: z.record(z.any()).nullable().optional().default(null),
+  })
+  .strict();
+
 export const analyzeTaskRequestSchema = z
   .object({
     task: safeNonEmptyString({ min: 1, max: 2000, field: 'task' }),

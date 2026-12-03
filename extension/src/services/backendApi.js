@@ -155,3 +155,57 @@ export async function checkBackendReadiness(options = {}) {
     error: null,
   };
 }
+
+export async function submitAiTask(
+  { taskId, instruction, pageContext = null },
+  options = {}
+) {
+  const res = await requestBackend('/api/ai/tasks/submit', {
+    method: 'POST',
+    body: { taskId, instruction, pageContext },
+    timeoutMs: options.timeoutMs ?? 30000,
+    ...options,
+  });
+
+  if (!res.success || !res.data?.data) {
+    return {
+      success: false,
+      data: null,
+      error: res.error || 'Failed to submit task to Naviq AI backend.',
+    };
+  }
+
+  return {
+    success: true,
+    data: res.data.data,
+    meta: res.data.meta || null,
+    error: null,
+  };
+}
+
+export async function clarifyAiTask(
+  { taskId, intent, response, pageContext = null },
+  options = {}
+) {
+  const res = await requestBackend('/api/ai/tasks/clarify', {
+    method: 'POST',
+    body: { taskId, intent, response, pageContext },
+    timeoutMs: options.timeoutMs ?? 30000,
+    ...options,
+  });
+
+  if (!res.success || !res.data?.data) {
+    return {
+      success: false,
+      data: null,
+      error: res.error || 'Failed to submit clarification to Naviq AI backend.',
+    };
+  }
+
+  return {
+    success: true,
+    data: res.data.data,
+    meta: res.data.meta || null,
+    error: null,
+  };
+}

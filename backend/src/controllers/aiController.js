@@ -1,6 +1,8 @@
 import { createGeminiService } from '../services/geminiService.js';
 import { createStructuredAiService } from '../services/structuredAiService.js';
 import { createIntentService } from '../services/intentService.js';
+import { createActionPlannerService } from '../services/actionPlannerService.js';
+import { validatePlanSafety } from '../services/planSafetyService.js';
 import {
   TASK_ANALYSIS_TEMPLATE_ID,
   TASK_ANALYSIS_TEMPLATE_VERSION,
@@ -24,6 +26,9 @@ export function createAiController(config, deps = {}) {
     deps.structuredAiService || createStructuredAiService(config, { geminiService });
   const intentService =
     deps.intentService || createIntentService(config, { structuredAiService });
+  const actionPlannerService =
+    deps.actionPlannerService ||
+    createActionPlannerService(config, { structuredAiService });
 
   return {
     async testPrompt(req, res, next) {
@@ -92,6 +97,39 @@ export function createAiController(config, deps = {}) {
           success: true,
           data: result.data,
           meta: result.meta,
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    async planTest(req, res, next) {
+      try {
+        const { intent, pageContext } = req.body;
+        const result = await actionPlannerService.generateActionPlan(
+          intent,
+          pageContext
+        );
+
+        res.status(200).json({
+          success: true,
+          data: result.data,
+          validation: result.validation,
+          meta: result.meta,
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    validatePlanTest(req, res, next) {
+      try {
+        const { plan, pageContext } = req.body;
+        const validation = validatePlanSafety(plan, { pageContext });
+
+        res.status(200).json({
+          success: true,
+          data: validation,
         });
       } catch (error) {
         next(error);

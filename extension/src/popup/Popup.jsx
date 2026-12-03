@@ -6,7 +6,8 @@ import InteractiveElementsPanel from '../components/InteractiveElementsPanel.jsx
 import TargetResolverPanel from '../components/TargetResolverPanel.jsx';
 import ActionExecutorPanel from '../components/ActionExecutorPanel.jsx';
 import BackendStatusPanel from '../components/BackendStatusPanel.jsx';
-import { DEFAULT_TARGET_URL, MESSAGE_TYPES } from '../shared/messages.js';
+import TaskResultPanel from '../components/TaskResultPanel.jsx';
+import { MESSAGE_TYPES } from '../shared/messages.js';
 import {
   checkBackendHealthStatus,
   checkBackendReadinessStatus,
@@ -16,11 +17,14 @@ import {
   endBackendTestSession,
   executeBrowserAction,
   fetchActiveTabInfo,
+  getAiTaskState,
   getBackendStatus,
   inspectCurrentPage,
-  openBrowserTab,
+  resetAiTaskState,
   resolveTargetElement,
   startBackendTestSession,
+  submitAiTaskClarification,
+  submitAiTaskInstruction,
 } from '../services/browserMessaging.js';
 
 function SpinnerIcon() {
@@ -61,6 +65,7 @@ export default function Popup() {
   const [activeTabInfo, setActiveTabInfo] = useState(null);
   const [backendSnapshot, setBackendSnapshot] = useState(null);
   const [isBackendBusy, setIsBackendBusy] = useState(false);
+  const [taskState, setTaskState] = useState(null);
   const isBusyRef = useRef(false);
   const latestActionRequestIdRef = useRef(null);
 
@@ -78,11 +83,19 @@ export default function Popup() {
         setBackendSnapshot(res.data);
       }
     });
+    getAiTaskState().then((res) => {
+      if (res.success && res.data) {
+        setTaskState(res.data);
+      }
+    });
 
     if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       const onStatusMessage = (msg) => {
         if (msg?.type === MESSAGE_TYPES.BACKEND_STATUS_UPDATED && msg.payload) {
           setBackendSnapshot(msg.payload);
+        }
+        if (msg?.type === MESSAGE_TYPES.TASK_STATE_UPDATED && msg.payload) {
+          setTaskState(msg.payload);
         }
       };
       chrome.runtime.onMessage.addListener(onStatusMessage);
@@ -91,13 +104,13 @@ export default function Popup() {
   }, []);
 
   const trimmedInstruction = instruction.trim();
-  const isOpening = status === 'opening';
+  const isSubmittingTask = status === 'submitting' || taskState?.status === 'SUBMITTING';
   const isInspecting = status === 'inspecting';
   const isDetecting = status === 'detecting';
   const isResolving = status === 'resolving';
   const isExecuting = status === 'executing';
   const isBusy =
-    isOpening || isInspecting || isDetecting || isResolving || isExecuting;
+    isSubmittingTask || isInspecting || isDetecting || isResolving || isExecuting;
   const isStartDisabled = trimmedInstruction.length === 0 || isBusy;
 
   const handleInputChange = (e) => {
@@ -114,35 +127,66 @@ export default function Popup() {
     if (trimmedInstruction.length === 0) {
       setStatus('error');
       setFeedback({
-        title: 'Failed to open browser',
+        title: 'Task instruction required',
         detail: 'Please enter a task instruction before starting.',
       });
       return;
     }
 
     isBusyRef.current = true;
-    setStatus('opening');
+    setStatus('submitting');
     setFeedback(null);
 
     try {
-      const response = await openBrowserTab(trimmedInstruction, DEFAULT_TARGET_URL);
+      const response = await submitAiTaskInstruction(
+        trimmedInstruction,
+        inspectionData || null
+      );
+
+      if (response.data) {
+        setTaskState(response.data);
+      }
 
       if (response.success) {
         setStatus('success');
-        setFeedback({
-          title: 'Browser opened successfully',
-          detail: `Opened ${response.data?.url || DEFAULT_TARGET_URL} (Tab #${response.data?.tabId}). Task execution will be available in later phases.`,
-        });
       } else {
         setStatus('error');
-        setFeedback({
-          title: 'Failed to open browser',
-          detail: response.error || 'An unexpected error occurred.',
-        });
       }
     } finally {
       isBusyRef.current = false;
     }
+  };
+
+  const handleClarifyTask = async (clarificationText) => {
+    if (isBusyRef.current || isBusy) return;
+
+    isBusyRef.current = true;
+    setStatus('submitting');
+    setFeedback(null);
+
+    try {
+      const response = await submitAiTaskClarification(
+        clarificationText,
+        inspectionData || null
+      );
+      if (response.data) {
+        setTaskState(response.data);
+      }
+      setStatus(response.success ? 'success' : 'error');
+    } finally {
+      isBusyRef.current = false;
+    }
+  };
+
+  const handleResetTask = async () => {
+    const res = await resetAiTaskState();
+    if (res.success && res.data) {
+      setTaskState(res.data);
+    } else {
+      setTaskState(null);
+    }
+    setStatus('ready');
+    setFeedback(null);
   };
 
   const handleInspectPage = async () => {
@@ -349,10 +393,10 @@ export default function Popup() {
           disabled={isStartDisabled}
           className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/40 bg-indigo-600 text-white shadow-sm hover:bg-indigo-500 active:bg-indigo-700 active:scale-[0.99] cursor-pointer disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none disabled:cursor-not-allowed disabled:active:scale-100"
         >
-          {isOpening ? (
+          {isSubmittingTask ? (
             <>
               <SpinnerIcon />
-              Opening browser...
+              Processing task...
             </>
           ) : (
             <>
@@ -458,6 +502,12 @@ export default function Popup() {
             )}
           </div>
         )}
+
+        <TaskResultPanel
+          taskState={taskState}
+          onClarify={handleClarifyTask}
+          onReset={handleResetTask}
+        />
 
         <InspectionSummary data={inspectionData} />
         <InteractiveElementsPanel data={interactiveData} />

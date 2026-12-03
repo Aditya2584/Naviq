@@ -9,6 +9,11 @@ const STATUS_STYLES = {
     pill: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
     dot: 'bg-indigo-400 animate-pulse',
   },
+  submitting: {
+    label: 'Processing task',
+    pill: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
+    dot: 'bg-indigo-400 animate-pulse',
+  },
   inspecting: {
     label: 'Inspecting page',
     pill: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',

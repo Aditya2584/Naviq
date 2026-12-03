@@ -136,3 +136,27 @@ export function startBackendTestSession() {
 export function endBackendTestSession() {
   return sendMessageToBackground(MESSAGE_TYPES.BACKEND_END_SESSION, {});
 }
+
+export function getAiTaskState() {
+  return sendMessageToBackground(MESSAGE_TYPES.TASK_GET_STATE, {});
+}
+
+export function submitAiTaskInstruction(instruction, pageContext = null) {
+  return sendMessageToBackground(
+    MESSAGE_TYPES.TASK_SUBMIT,
+    { instruction, pageContext },
+    35000
+  );
+}
+
+export function submitAiTaskClarification(response, pageContext = null) {
+  return sendMessageToBackground(
+    MESSAGE_TYPES.TASK_CLARIFY,
+    { response, pageContext },
+    35000
+  );
+}
+
+export function resetAiTaskState() {
+  return sendMessageToBackground(MESSAGE_TYPES.TASK_RESET, {});
+}
