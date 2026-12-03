@@ -88,5 +88,23 @@ export function createTaskController(config, deps = {}) {
         next(error);
       }
     },
+
+    async executeNextAction(req, res, next) {
+      try {
+        const { sessionId, actionId, timeoutMs } = req.body || {};
+        const result = await orchestrator.dispatchNextAction({
+          taskId: req.params.taskId,
+          sessionId,
+          actionId,
+          timeoutMs,
+        });
+        res.status(200).json({
+          success: true,
+          data: result.data,
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
   };
 }

@@ -21,6 +21,11 @@ const orchestrator = createAgentOrchestratorService(config, {
     if (!io || !sessionId) return;
     io.to(getSessionRoomName(sessionId)).emit(eventName, payload);
   },
+  hasSessionClients(sessionId) {
+    if (!io || !sessionId) return false;
+    const room = io.sockets.adapter.rooms.get(getSessionRoomName(sessionId));
+    return Boolean(room && room.size > 0);
+  },
 });
 
 const app = createApp(config, { orchestrator });

@@ -3,6 +3,9 @@ import {
   SOCKET_ERROR_CODES,
   SOCKET_EVENTS,
   getSessionRoomName,
+  validateExecutionAcceptedPayload,
+  validateExecutionRejectedPayload,
+  validateExecutionResultPayload,
   validatePingPayload,
   validateSessionPayload,
   validateTaskCancelSocketPayload,
@@ -337,6 +340,36 @@ export function registerSocketHandlers(socket, config = {}, deps = {}) {
       payload,
       ack,
       (data) => orchestrator.cancelTask(data)
+    )
+  );
+
+  socket.on(SOCKET_EVENTS.EXECUTION_ACTION_ACCEPTED, (payload, ack) =>
+    handleTaskSocketEvent(
+      SOCKET_EVENTS.EXECUTION_ACTION_ACCEPTED,
+      validateExecutionAcceptedPayload,
+      payload,
+      ack,
+      (data) => orchestrator.handleExecutionAccepted(data)
+    )
+  );
+
+  socket.on(SOCKET_EVENTS.EXECUTION_ACTION_REJECTED, (payload, ack) =>
+    handleTaskSocketEvent(
+      SOCKET_EVENTS.EXECUTION_ACTION_REJECTED,
+      validateExecutionRejectedPayload,
+      payload,
+      ack,
+      (data) => orchestrator.handleExecutionRejected(data)
+    )
+  );
+
+  socket.on(SOCKET_EVENTS.EXECUTION_ACTION_RESULT, (payload, ack) =>
+    handleTaskSocketEvent(
+      SOCKET_EVENTS.EXECUTION_ACTION_RESULT,
+      validateExecutionResultPayload,
+      payload,
+      ack,
+      (data) => orchestrator.handleExecutionResult(data)
     )
   );
 

@@ -76,6 +76,22 @@ const taskSchema = new mongoose.Schema(
       default: 'NOT_REQUIRED',
       required: true,
     },
+    approvalRecord: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    currentActionIndex: {
+      type: Number,
+      default: 0,
+    },
+    activeExecution: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    executedActions: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
     transitionHistory: {
       type: [transitionRecordSchema],
       default: [],

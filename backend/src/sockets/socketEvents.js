@@ -4,6 +4,11 @@ import {
   safeNonEmptyString,
   sessionIdSchema,
 } from '../utils/validationSchemas.js';
+import {
+  executionActionAcceptedSchema,
+  executionActionRejectedSchema,
+  executionActionResultSchema,
+} from '../utils/executionSchemas.js';
 
 /**
  * Centralized Socket.IO event contract and Zod payload validators for Naviq.
@@ -11,6 +16,7 @@ import {
  */
 
 export const MAX_SOCKET_PAYLOAD_BYTES = 4096;
+export const MAX_EXECUTION_PAYLOAD_BYTES = 16384;
 
 export const SOCKET_EVENTS = {
   // Client -> Server
@@ -20,6 +26,9 @@ export const SOCKET_EVENTS = {
   TASK_SUBMIT: 'task:submit',
   TASK_CLARIFICATION_RESPONSE: 'task:clarification-response',
   TASK_CANCEL: 'task:cancel',
+  EXECUTION_ACTION_ACCEPTED: 'execution:action-accepted',
+  EXECUTION_ACTION_REJECTED: 'execution:action-rejected',
+  EXECUTION_ACTION_RESULT: 'execution:action-result',
 
   // Server -> Client
   SERVER_PONG: 'server:pong',
@@ -34,6 +43,8 @@ export const SOCKET_EVENTS = {
   TASK_APPROVAL_REQUIRED: 'task:approval-required',
   TASK_FAILED: 'task:failed',
   TASK_COMPLETED: 'task:completed',
+  EXECUTION_ACTION_REQUESTED: 'execution:action-requested',
+  EXECUTION_ACTION_CANCELLED: 'execution:action-cancelled',
 };
 
 export const SOCKET_ERROR_CODES = {
@@ -154,8 +165,13 @@ const taskCancelSocketSchema = z
   })
   .strict();
 
-function validateWithSchema(schema, payload, label) {
-  const sizeCheck = checkPayloadSize(payload);
+function validateWithSchema(
+  schema,
+  payload,
+  label,
+  maxBytes = MAX_SOCKET_PAYLOAD_BYTES
+) {
+  const sizeCheck = checkPayloadSize(payload, maxBytes);
   if (!sizeCheck.valid) return sizeCheck;
 
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
@@ -192,4 +208,31 @@ export function validateTaskClarifySocketPayload(payload) {
 
 export function validateTaskCancelSocketPayload(payload) {
   return validateWithSchema(taskCancelSocketSchema, payload, 'task:cancel');
+}
+
+export function validateExecutionAcceptedPayload(payload) {
+  return validateWithSchema(
+    executionActionAcceptedSchema,
+    payload,
+    'execution:action-accepted',
+    MAX_EXECUTION_PAYLOAD_BYTES
+  );
+}
+
+export function validateExecutionRejectedPayload(payload) {
+  return validateWithSchema(
+    executionActionRejectedSchema,
+    payload,
+    'execution:action-rejected',
+    MAX_EXECUTION_PAYLOAD_BYTES
+  );
+}
+
+export function validateExecutionResultPayload(payload) {
+  return validateWithSchema(
+    executionActionResultSchema,
+    payload,
+    'execution:action-result',
+    MAX_EXECUTION_PAYLOAD_BYTES
+  );
 }

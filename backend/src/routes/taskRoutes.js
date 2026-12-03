@@ -45,6 +45,14 @@ const cancelTaskBodySchema = z
   })
   .strict();
 
+const executeNextBodySchema = z
+  .object({
+    sessionId: sessionIdSchema.nullable().optional().default(null),
+    actionId: safeNonEmptyString({ min: 1, max: 64, field: 'actionId' }).optional(),
+    timeoutMs: z.number().int().min(1000).max(60000).optional(),
+  })
+  .strict();
+
 export function createTaskRouter(config, deps = {}) {
   const router = Router();
   const controller = createTaskController(config, deps);
@@ -94,6 +102,16 @@ export function createTaskRouter(config, deps = {}) {
       body: cancelTaskBodySchema,
     }),
     controller.cancelTask
+  );
+
+  router.post(
+    '/:taskId/execute-next',
+    validateRequest({
+      params: taskIdParamsSchema,
+      query: emptyObjectSchema,
+      body: executeNextBodySchema,
+    }),
+    controller.executeNextAction
   );
 
   return router;
