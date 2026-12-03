@@ -157,6 +157,10 @@ export function submitAiTaskClarification(response, pageContext = null) {
   );
 }
 
+export function cancelAiTask(reason = 'Cancelled by user.') {
+  return sendMessageToBackground(MESSAGE_TYPES.TASK_CANCEL, { reason });
+}
+
 export function resetAiTaskState() {
   return sendMessageToBackground(MESSAGE_TYPES.TASK_RESET, {});
 }

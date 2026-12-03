@@ -21,6 +21,7 @@ import {
   getBackendStatus,
   inspectCurrentPage,
   resetAiTaskState,
+  cancelAiTask,
   resolveTargetElement,
   startBackendTestSession,
   submitAiTaskClarification,
@@ -187,6 +188,14 @@ export default function Popup() {
     }
     setStatus('ready');
     setFeedback(null);
+  };
+
+  const handleCancelTask = async () => {
+    const res = await cancelAiTask('Cancelled by user.');
+    if (res.data) {
+      setTaskState(res.data);
+    }
+    setStatus('ready');
   };
 
   const handleInspectPage = async () => {
@@ -506,6 +515,7 @@ export default function Popup() {
         <TaskResultPanel
           taskState={taskState}
           onClarify={handleClarifyTask}
+          onCancel={handleCancelTask}
           onReset={handleResetTask}
         />
 

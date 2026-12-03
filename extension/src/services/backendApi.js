@@ -209,3 +209,83 @@ export async function clarifyAiTask(
     error: null,
   };
 }
+
+export async function submitOrchestratedTask(
+  { taskId, sessionId = null, instruction, pageContext = null },
+  options = {}
+) {
+  const res = await requestBackend('/api/tasks', {
+    method: 'POST',
+    body: { taskId, sessionId, instruction, pageContext },
+    timeoutMs: options.timeoutMs ?? 30000,
+    ...options,
+  });
+
+  if (!res.success || !res.data?.data) {
+    return {
+      success: false,
+      data: null,
+      error: res.error || 'Failed to submit task to Naviq orchestrator.',
+    };
+  }
+
+  return {
+    success: true,
+    data: res.data.data,
+    meta: res.data.meta || null,
+    error: null,
+  };
+}
+
+export async function clarifyOrchestratedTask(
+  { taskId, sessionId = null, response, pageContext = null },
+  options = {}
+) {
+  const res = await requestBackend(`/api/tasks/${encodeURIComponent(taskId)}/clarify`, {
+    method: 'POST',
+    body: { sessionId, response, pageContext },
+    timeoutMs: options.timeoutMs ?? 30000,
+    ...options,
+  });
+
+  if (!res.success || !res.data?.data) {
+    return {
+      success: false,
+      data: null,
+      error: res.error || 'Failed to submit clarification to Naviq orchestrator.',
+    };
+  }
+
+  return {
+    success: true,
+    data: res.data.data,
+    meta: res.data.meta || null,
+    error: null,
+  };
+}
+
+export async function cancelOrchestratedTask(
+  { taskId, sessionId = null, reason = 'Cancelled by user.' },
+  options = {}
+) {
+  const res = await requestBackend(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
+    method: 'POST',
+    body: { sessionId, reason },
+    timeoutMs: options.timeoutMs ?? 15000,
+    ...options,
+  });
+
+  if (!res.success || !res.data?.data) {
+    return {
+      success: false,
+      data: null,
+      error: res.error || 'Failed to cancel task.',
+    };
+  }
+
+  return {
+    success: true,
+    data: res.data.data,
+    error: null,
+  };
+}

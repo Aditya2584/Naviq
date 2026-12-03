@@ -4,31 +4,48 @@
  * do not lose task context, clarification questions, or validated plans.
  */
 
-import { MESSAGE_TYPES } from '../shared/messages.js';
-import { clarifyAiTask, submitAiTask } from '../services/backendApi.js';
+import { MESSAGE_TYPES, SOCKET_EVENTS } from '../shared/messages.js';
+import {
+  cancelOrchestratedTask,
+  clarifyOrchestratedTask,
+  submitOrchestratedTask,
+} from '../services/backendApi.js';
+import { getActiveSessionId } from './backendSocketManager.js';
 
 export const TASK_STORAGE_KEY = 'naviq_active_task';
 
 export const TASK_STATES = {
   IDLE: 'IDLE',
   SUBMITTING: 'SUBMITTING',
+  RECEIVED: 'RECEIVED',
+  UNDERSTANDING: 'UNDERSTANDING',
   NEEDS_CLARIFICATION: 'NEEDS_CLARIFICATION',
+  PLANNING: 'PLANNING',
+  VALIDATING: 'VALIDATING',
   AWAITING_APPROVAL: 'AWAITING_APPROVAL',
+  READY_FOR_EXECUTION: 'READY_FOR_EXECUTION',
+  EXECUTING: 'EXECUTING',
+  VERIFYING: 'VERIFYING',
+  RECOVERING: 'RECOVERING',
   INCOMPLETE: 'INCOMPLETE',
   COMPLETED: 'COMPLETED',
   FAILED: 'FAILED',
+  CANCELLED: 'CANCELLED',
 };
 
 const EMPTY_TASK_STATE = {
   taskId: null,
+  sessionId: null,
   instruction: '',
   status: TASK_STATES.IDLE,
+  approvalStatus: 'NOT_REQUIRED',
   assistantMessage: null,
   intent: null,
   clarificationQuestions: [],
   plan: null,
   validation: null,
   completeness: null,
+  transitionHistory: [],
   meta: null,
   error: null,
   updatedAt: null,
@@ -143,7 +160,9 @@ export async function handleSubmitTask(
   }
 
   isProcessing = true;
-  const submitFn = deps.submitAiTask || submitAiTask;
+  const submitFn = deps.submitAiTask || submitOrchestratedTask;
+  const sessionId =
+    deps.sessionId !== undefined ? deps.sessionId : await getActiveSessionId();
   const taskId =
     typeof crypto !== 'undefined' && crypto.randomUUID
       ? `task-${crypto.randomUUID()}`
@@ -154,6 +173,7 @@ export async function handleSubmitTask(
       {
         ...EMPTY_TASK_STATE,
         taskId,
+        sessionId,
         instruction: trimmed,
         status: TASK_STATES.SUBMITTING,
       },
@@ -162,6 +182,7 @@ export async function handleSubmitTask(
 
     const apiRes = await submitFn({
       taskId,
+      sessionId,
       instruction: trimmed,
       pageContext,
     });
@@ -179,22 +200,39 @@ export async function handleSubmitTask(
     }
 
     const result = apiRes.data;
+    const resolvedStatus =
+      result.currentState || result.status || TASK_STATES.READY_FOR_EXECUTION;
+    const resolvedIntent = result.intentUnderstanding || result.intent || null;
+    const resolvedPlan = result.validatedActionPlan || result.plan || null;
+    const resolvedValidation = result.riskAssessment || result.validation || null;
+    const resolvedCompleteness =
+      result.completeness || resolvedValidation?.completeness || null;
+    const resolvedQuestions =
+      result.clarificationQuestions ||
+      resolvedIntent?.clarificationQuestions ||
+      [];
+    const resolvedError =
+      result.error?.message ||
+      (resolvedStatus === TASK_STATES.FAILED
+        ? result.assistantMessage || 'Task could not be planned.'
+        : null);
+
     const nextState = await persistTaskState(
       {
         taskId: result.taskId || taskId,
+        sessionId: result.sessionId ?? sessionId,
         instruction: trimmed,
-        status: result.status || TASK_STATES.COMPLETED,
+        status: resolvedStatus,
+        approvalStatus: result.approvalStatus || 'NOT_REQUIRED',
         assistantMessage: result.assistantMessage || null,
-        intent: result.intent || null,
-        clarificationQuestions: result.clarificationQuestions || [],
-        plan: result.plan || null,
-        validation: result.validation || null,
-        completeness: result.completeness || result.validation?.completeness || null,
+        intent: resolvedIntent,
+        clarificationQuestions: resolvedQuestions,
+        plan: resolvedPlan,
+        validation: resolvedValidation,
+        completeness: resolvedCompleteness,
+        transitionHistory: result.transitionHistory || [],
         meta: apiRes.meta || null,
-        error:
-          result.status === TASK_STATES.FAILED
-            ? result.assistantMessage || 'Task could not be planned.'
-            : null,
+        error: resolvedError,
       },
       deps.storage
     );
@@ -240,7 +278,11 @@ export async function handleClarifyTask(
   }
 
   isProcessing = true;
-  const clarifyFn = deps.clarifyAiTask || clarifyAiTask;
+  const clarifyFn = deps.clarifyAiTask || clarifyOrchestratedTask;
+  const sessionId =
+    deps.sessionId !== undefined
+      ? deps.sessionId
+      : current.sessionId ?? (await getActiveSessionId());
 
   try {
     await persistTaskState(
@@ -254,6 +296,7 @@ export async function handleClarifyTask(
 
     const apiRes = await clarifyFn({
       taskId: current.taskId,
+      sessionId,
       intent: current.intent,
       response: trimmedResponse,
       pageContext,
@@ -273,22 +316,40 @@ export async function handleClarifyTask(
     }
 
     const result = apiRes.data;
+    const resolvedStatus =
+      result.currentState || result.status || TASK_STATES.READY_FOR_EXECUTION;
+    const resolvedIntent =
+      result.intentUnderstanding || result.intent || current.intent;
+    const resolvedPlan = result.validatedActionPlan || result.plan || null;
+    const resolvedValidation = result.riskAssessment || result.validation || null;
+    const resolvedCompleteness =
+      result.completeness || resolvedValidation?.completeness || null;
+    const resolvedQuestions =
+      result.clarificationQuestions ||
+      resolvedIntent?.clarificationQuestions ||
+      [];
+    const resolvedError =
+      result.error?.message ||
+      (resolvedStatus === TASK_STATES.FAILED
+        ? result.assistantMessage || 'Task could not be planned.'
+        : null);
+
     const nextState = await persistTaskState(
       {
         taskId: result.taskId || current.taskId,
+        sessionId: result.sessionId ?? sessionId,
         instruction: current.instruction,
-        status: result.status || TASK_STATES.COMPLETED,
+        status: resolvedStatus,
+        approvalStatus: result.approvalStatus || current.approvalStatus || 'NOT_REQUIRED',
         assistantMessage: result.assistantMessage || null,
-        intent: result.intent || current.intent,
-        clarificationQuestions: result.clarificationQuestions || [],
-        plan: result.plan || null,
-        validation: result.validation || null,
-        completeness: result.completeness || result.validation?.completeness || null,
+        intent: resolvedIntent,
+        clarificationQuestions: resolvedQuestions,
+        plan: resolvedPlan,
+        validation: resolvedValidation,
+        completeness: resolvedCompleteness,
+        transitionHistory: result.transitionHistory || current.transitionHistory || [],
         meta: apiRes.meta || null,
-        error:
-          result.status === TASK_STATES.FAILED
-            ? result.assistantMessage || 'Task could not be planned.'
-            : null,
+        error: resolvedError,
       },
       deps.storage
     );
@@ -300,5 +361,90 @@ export async function handleClarifyTask(
     };
   } finally {
     isProcessing = false;
+  }
+}
+
+export async function handleCancelTask(
+  { reason = 'Cancelled by user.' } = {},
+  deps = {}
+) {
+  const current = await getActiveTaskState(deps.storage);
+  if (!current.taskId) {
+    return {
+      success: false,
+      data: current,
+      error: 'No active task to cancel.',
+    };
+  }
+
+  const cancelFn = deps.cancelTask || cancelOrchestratedTask;
+  const sessionId =
+    deps.sessionId !== undefined
+      ? deps.sessionId
+      : current.sessionId ?? (await getActiveSessionId());
+
+  const apiRes = await cancelFn({
+    taskId: current.taskId,
+    sessionId,
+    reason,
+  });
+
+  if (!apiRes.success || !apiRes.data) {
+    return {
+      success: false,
+      data: current,
+      error: apiRes.error || 'Failed to cancel task.',
+    };
+  }
+
+  const result = apiRes.data;
+  const nextState = await persistTaskState(
+    {
+      ...current,
+      status: result.currentState || TASK_STATES.CANCELLED,
+      assistantMessage: result.assistantMessage || reason,
+      transitionHistory: result.transitionHistory || current.transitionHistory || [],
+      error: null,
+    },
+    deps.storage
+  );
+
+  return {
+    success: true,
+    data: nextState,
+    error: null,
+  };
+}
+
+export async function handleTaskSocketEvent(
+  eventName,
+  payload,
+  storage = globalThis.chrome?.storage?.local
+) {
+  if (!payload?.taskId) return;
+  const current = await getActiveTaskState(storage);
+  if (current.taskId !== payload.taskId) return;
+
+  if (eventName === SOCKET_EVENTS.TASK_STATE_CHANGED && payload.currentState) {
+    await persistTaskState(
+      {
+        ...current,
+        status: payload.currentState,
+        approvalStatus: payload.approvalStatus || current.approvalStatus,
+        transitionHistory: payload.transition
+          ? [...(current.transitionHistory || []), payload.transition]
+          : current.transitionHistory,
+      },
+      storage
+    );
+  } else if (eventName === SOCKET_EVENTS.TASK_FAILED && payload.error) {
+    await persistTaskState(
+      {
+        ...current,
+        status: TASK_STATES.FAILED,
+        error: payload.error.message || 'Task failed.',
+      },
+      storage
+    );
   }
 }

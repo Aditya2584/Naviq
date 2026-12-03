@@ -29,16 +29,21 @@ import {
   getBackendConnectionSnapshot,
   refreshBackendHealth,
   refreshBackendReadiness,
+  registerTaskSocketListener,
   restoreBackendSessionIfPresent,
   startTestSession,
 } from './backendSocketManager.js';
 import {
   getActiveTaskState,
+  handleCancelTask,
   handleClarifyTask,
   handleSubmitTask,
+  handleTaskSocketEvent,
   recoverTaskStateOnStartup,
   resetActiveTaskState,
 } from './taskStateManager.js';
+
+registerTaskSocketListener(handleTaskSocketEvent);
 
 chrome.runtime.onInstalled.addListener((details) => {
   console.info('[Naviq][SW] Extension installed/updated:', details.reason);
@@ -353,6 +358,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         })
         .catch((err) =>
           sendResponse(createErrorResponse(err?.message || 'Clarification failed.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.TASK_CANCEL) {
+      const payload =
+        typeof message.payload === 'object' && message.payload !== null
+          ? message.payload
+          : {};
+      handleCancelTask({ reason: payload.reason })
+        .then((res) => {
+          if (res.success) {
+            sendResponse(createSuccessResponse(res.data));
+          } else {
+            sendResponse(createErrorResponse(res.error || 'Failed to cancel task.'));
+          }
+        })
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Failed to cancel task.'))
         );
       return true;
     }

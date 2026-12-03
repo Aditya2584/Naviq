@@ -14,6 +14,23 @@ const SESSION_ID_REGEX = /^[a-zA-Z0-9_-]{4,64}$/;
 
 let socket = null;
 let connectPromise = null;
+const taskEventListeners = new Set();
+
+export function registerTaskSocketListener(listener) {
+  if (typeof listener === 'function') {
+    taskEventListeners.add(listener);
+    return () => taskEventListeners.delete(listener);
+  }
+  return () => {};
+}
+
+export async function getActiveSessionId() {
+  if (state.session?.sessionId) {
+    return state.session.sessionId;
+  }
+  const stored = await readStoredSession();
+  return stored?.sessionId || null;
+}
 
 const state = {
   backendStatus: 'disconnected', // 'connected' | 'disconnected'
@@ -124,6 +141,27 @@ function attachSocketListeners(client) {
     state.session.active = false;
     broadcastStatusUpdate();
   });
+
+  const taskEvents = [
+    SOCKET_EVENTS.TASK_CREATED,
+    SOCKET_EVENTS.TASK_STATE_CHANGED,
+    SOCKET_EVENTS.TASK_CLARIFICATION_REQUIRED,
+    SOCKET_EVENTS.TASK_PLAN_READY,
+    SOCKET_EVENTS.TASK_APPROVAL_REQUIRED,
+    SOCKET_EVENTS.TASK_FAILED,
+    SOCKET_EVENTS.TASK_COMPLETED,
+  ];
+  for (const eventName of taskEvents) {
+    client.on(eventName, (payload) => {
+      for (const listener of taskEventListeners) {
+        try {
+          listener(eventName, payload);
+        } catch {
+          // Non-fatal listener error
+        }
+      }
+    });
+  }
 }
 
 function emitWithAck(eventName, payload, timeoutMs = 5000) {

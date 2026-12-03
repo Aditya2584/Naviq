@@ -11,7 +11,7 @@ let activeIo = null;
  * @param {object} config
  * @returns {Server}
  */
-export function createSocketServer(httpServer, config) {
+export function createSocketServer(httpServer, config, deps = {}) {
   if (activeIo) {
     return activeIo;
   }
@@ -51,7 +51,7 @@ export function createSocketServer(httpServer, config) {
   });
 
   io.on('connection', (socket) => {
-    registerSocketHandlers(socket, config);
+    registerSocketHandlers(socket, config, deps);
   });
 
   io.engine.on('connection_error', (err) => {

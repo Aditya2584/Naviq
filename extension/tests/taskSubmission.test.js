@@ -9,11 +9,14 @@ import {
   TASK_STATES,
   TASK_STORAGE_KEY,
   getActiveTaskState,
+  handleCancelTask,
   handleClarifyTask,
   handleSubmitTask,
+  handleTaskSocketEvent,
   recoverTaskStateOnStartup,
   resetActiveTaskState,
 } from '../src/background/taskStateManager.js';
+import { SOCKET_EVENTS } from '../src/shared/messages.js';
 
 function createMockStorage() {
   const store = new Map();
@@ -268,4 +271,65 @@ test('taskStateManager preserves taskId, originalInstruction, entities, and clar
   assert.deepEqual(clarifyPayloads[1].intent.clarificationUpdates, ['From Bengaluru']);
   assert.deepEqual(clarifyPayloads[1].intent.clarificationQuestions, ['Please specify date.']);
   assert.equal(turn3.data.intent.entities.length, 3);
+});
+
+test('Phase 5.1: handleCancelTask and handleTaskSocketEvent synchronize orchestrated task states', async () => {
+  const storage = createMockStorage();
+  await resetActiveTaskState(storage);
+
+  const submitted = await handleSubmitTask(
+    { instruction: 'Open GitHub.' },
+    {
+      storage,
+      sessionId: 'sess_ext_01',
+      submitAiTask: async ({ taskId, sessionId }) => ({
+        success: true,
+        data: {
+          taskId,
+          sessionId,
+          currentState: TASK_STATES.READY_FOR_EXECUTION,
+          approvalStatus: 'NOT_REQUIRED',
+          assistantMessage: 'Ready for execution.',
+          intentUnderstanding: { goal: 'Open GitHub', category: 'NAVIGATE' },
+          validatedActionPlan: { totalActions: 1, actions: [] },
+          riskAssessment: { valid: true, status: 'APPROVED_FOR_REVIEW' },
+          transitionHistory: [],
+        },
+      }),
+    }
+  );
+  assert.equal(submitted.success, true);
+  assert.equal(submitted.data.status, TASK_STATES.READY_FOR_EXECUTION);
+  assert.equal(submitted.data.sessionId, 'sess_ext_01');
+
+  await handleTaskSocketEvent(
+    SOCKET_EVENTS.TASK_STATE_CHANGED,
+    {
+      taskId: submitted.data.taskId,
+      currentState: TASK_STATES.AWAITING_APPROVAL,
+      approvalStatus: 'PENDING',
+    },
+    storage
+  );
+  const afterSocket = await getActiveTaskState(storage);
+  assert.equal(afterSocket.status, TASK_STATES.AWAITING_APPROVAL);
+
+  const cancelled = await handleCancelTask(
+    { reason: 'User cancelled' },
+    {
+      storage,
+      sessionId: 'sess_ext_01',
+      cancelTask: async () => ({
+        success: true,
+        data: {
+          taskId: submitted.data.taskId,
+          currentState: TASK_STATES.CANCELLED,
+          assistantMessage: 'User cancelled',
+          transitionHistory: [],
+        },
+      }),
+    }
+  );
+  assert.equal(cancelled.success, true);
+  assert.equal(cancelled.data.status, TASK_STATES.CANCELLED);
 });

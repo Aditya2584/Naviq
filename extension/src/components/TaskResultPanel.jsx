@@ -2,11 +2,17 @@ import { useState } from 'react';
 
 const TASK_STATUS_BADGES = {
   SUBMITTING: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
+  RECEIVED: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
+  UNDERSTANDING: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
   NEEDS_CLARIFICATION: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
+  PLANNING: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
+  VALIDATING: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
   AWAITING_APPROVAL: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
+  READY_FOR_EXECUTION: 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300',
   INCOMPLETE: 'bg-orange-500/10 border-orange-500/25 text-orange-300',
   COMPLETED: 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300',
   FAILED: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+  CANCELLED: 'bg-zinc-500/10 border-zinc-500/25 text-zinc-300',
 };
 
 const COMPLETENESS_BADGES = {
@@ -49,6 +55,7 @@ const RISK_BADGES = {
 export default function TaskResultPanel({
   taskState,
   onClarify,
+  onCancel,
   onReset,
 }) {
   const [clarificationInput, setClarificationInput] = useState('');
@@ -86,13 +93,27 @@ export default function TaskResultPanel({
           )}
         </div>
         {!isSubmitting && (
-          <button
-            type="button"
-            onClick={onReset}
-            className="shrink-0 text-[10px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
-          >
-            Clear
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onCancel &&
+              ['NEEDS_CLARIFICATION', 'AWAITING_APPROVAL', 'READY_FOR_EXECUTION'].includes(
+                taskState.status
+              ) && (
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="text-[10px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
+            <button
+              type="button"
+              onClick={onReset}
+              className="text-[10px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
         )}
       </div>
 

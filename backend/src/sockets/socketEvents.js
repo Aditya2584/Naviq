@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { emptyObjectSchema, sessionIdSchema } from '../utils/validationSchemas.js';
+import {
+  emptyObjectSchema,
+  safeNonEmptyString,
+  sessionIdSchema,
+} from '../utils/validationSchemas.js';
 
 /**
  * Centralized Socket.IO event contract and Zod payload validators for Naviq.
@@ -13,6 +17,9 @@ export const SOCKET_EVENTS = {
   CLIENT_PING: 'client:ping',
   CLIENT_JOIN_SESSION: 'client:join-session',
   CLIENT_LEAVE_SESSION: 'client:leave-session',
+  TASK_SUBMIT: 'task:submit',
+  TASK_CLARIFICATION_RESPONSE: 'task:clarification-response',
+  TASK_CANCEL: 'task:cancel',
 
   // Server -> Client
   SERVER_PONG: 'server:pong',
@@ -20,6 +27,13 @@ export const SOCKET_EVENTS = {
   SERVER_ERROR: 'server:error',
   SESSION_JOINED: 'session:joined',
   SESSION_LEFT: 'session:left',
+  TASK_CREATED: 'task:created',
+  TASK_STATE_CHANGED: 'task:state-changed',
+  TASK_CLARIFICATION_REQUIRED: 'task:clarification-required',
+  TASK_PLAN_READY: 'task:plan-ready',
+  TASK_APPROVAL_REQUIRED: 'task:approval-required',
+  TASK_FAILED: 'task:failed',
+  TASK_COMPLETED: 'task:completed',
 };
 
 export const SOCKET_ERROR_CODES = {
@@ -114,4 +128,68 @@ export function validateSessionPayload(payload) {
   }
 
   return { valid: true, sessionId: parsed.data.sessionId };
+}
+
+const taskSubmitSocketSchema = z
+  .object({
+    taskId: safeNonEmptyString({ min: 4, max: 80, field: 'taskId' }).optional(),
+    sessionId: sessionIdSchema,
+    instruction: safeNonEmptyString({ min: 1, max: 2000, field: 'instruction' }),
+  })
+  .strict();
+
+const taskClarifySocketSchema = z
+  .object({
+    taskId: safeNonEmptyString({ min: 4, max: 80, field: 'taskId' }),
+    sessionId: sessionIdSchema,
+    response: safeNonEmptyString({ min: 1, max: 2000, field: 'response' }),
+  })
+  .strict();
+
+const taskCancelSocketSchema = z
+  .object({
+    taskId: safeNonEmptyString({ min: 4, max: 80, field: 'taskId' }),
+    sessionId: sessionIdSchema,
+    reason: safeNonEmptyString({ min: 1, max: 300, field: 'reason' }).optional(),
+  })
+  .strict();
+
+function validateWithSchema(schema, payload, label) {
+  const sizeCheck = checkPayloadSize(payload);
+  if (!sizeCheck.valid) return sizeCheck;
+
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    return {
+      valid: false,
+      code: SOCKET_ERROR_CODES.INVALID_PAYLOAD,
+      message: `${label} payload must be a plain object.`,
+    };
+  }
+
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0];
+    const isSessionIdIssue = firstIssue?.path?.[0] === 'sessionId';
+    return {
+      valid: false,
+      code: isSessionIdIssue
+        ? SOCKET_ERROR_CODES.INVALID_SESSION_ID
+        : SOCKET_ERROR_CODES.INVALID_PAYLOAD,
+      message: firstIssue?.message || `Invalid ${label} payload.`,
+    };
+  }
+
+  return { valid: true, data: parsed.data };
+}
+
+export function validateTaskSubmitSocketPayload(payload) {
+  return validateWithSchema(taskSubmitSocketSchema, payload, 'task:submit');
+}
+
+export function validateTaskClarifySocketPayload(payload) {
+  return validateWithSchema(taskClarifySocketSchema, payload, 'task:clarification-response');
+}
+
+export function validateTaskCancelSocketPayload(payload) {
+  return validateWithSchema(taskCancelSocketSchema, payload, 'task:cancel');
 }

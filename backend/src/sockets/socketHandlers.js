@@ -5,6 +5,9 @@ import {
   getSessionRoomName,
   validatePingPayload,
   validateSessionPayload,
+  validateTaskCancelSocketPayload,
+  validateTaskClarifySocketPayload,
+  validateTaskSubmitSocketPayload,
 } from './socketEvents.js';
 
 function sendAck(ack, response) {
@@ -54,10 +57,11 @@ function createEventRateLimiter(windowMs, maxEvents) {
  * @param {import('socket.io').Socket} socket
  * @param {{ socketRateLimitWindowMs?: number, socketRateLimitMaxEvents?: number }} [config={}]
  */
-export function registerSocketHandlers(socket, config = {}) {
+export function registerSocketHandlers(socket, config = {}, deps = {}) {
   const windowMs = config.socketRateLimitWindowMs ?? 10000;
   const maxEvents = config.socketRateLimitMaxEvents ?? 30;
   const allowEvent = createEventRateLimiter(windowMs, maxEvents);
+  const orchestrator = deps.orchestrator || null;
 
   logger.info('Socket client connected', { socketId: socket.id });
 
@@ -248,6 +252,93 @@ export function registerSocketHandlers(socket, config = {}) {
       );
     }
   });
+
+  async function handleTaskSocketEvent(eventName, validator, payload, ack, handler) {
+    if (!allowEvent()) {
+      emitSocketError(
+        socket,
+        ack,
+        SOCKET_ERROR_CODES.RATE_LIMIT_EXCEEDED,
+        'Socket event rate limit exceeded. Please slow down.',
+        eventName
+      );
+      return;
+    }
+
+    if (!orchestrator) {
+      emitSocketError(
+        socket,
+        ack,
+        SOCKET_ERROR_CODES.INTERNAL_SOCKET_ERROR,
+        'Task orchestrator is unavailable.',
+        eventName
+      );
+      return;
+    }
+
+    const validation = validator(payload);
+    if (!validation.valid) {
+      emitSocketError(socket, ack, validation.code, validation.message, eventName);
+      return;
+    }
+
+    const roomName = getSessionRoomName(validation.data.sessionId);
+    if (!socket.rooms.has(roomName)) {
+      emitSocketError(
+        socket,
+        ack,
+        SOCKET_ERROR_CODES.NOT_IN_SESSION,
+        'Join the session room before submitting or updating tasks.',
+        eventName
+      );
+      return;
+    }
+
+    try {
+      const result = await handler(validation.data);
+      sendAck(ack, {
+        success: true,
+        data: result.data,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      const code = error?.code || SOCKET_ERROR_CODES.INTERNAL_SOCKET_ERROR;
+      const message = error?.isOperational
+        ? error.message
+        : 'Failed to process task event.';
+      emitSocketError(socket, ack, code, message, eventName);
+    }
+  }
+
+  socket.on(SOCKET_EVENTS.TASK_SUBMIT, (payload, ack) =>
+    handleTaskSocketEvent(
+      SOCKET_EVENTS.TASK_SUBMIT,
+      validateTaskSubmitSocketPayload,
+      payload,
+      ack,
+      (data) => orchestrator.submitTask(data)
+    )
+  );
+
+  socket.on(SOCKET_EVENTS.TASK_CLARIFICATION_RESPONSE, (payload, ack) =>
+    handleTaskSocketEvent(
+      SOCKET_EVENTS.TASK_CLARIFICATION_RESPONSE,
+      validateTaskClarifySocketPayload,
+      payload,
+      ack,
+      (data) => orchestrator.provideClarification(data)
+    )
+  );
+
+  socket.on(SOCKET_EVENTS.TASK_CANCEL, (payload, ack) =>
+    handleTaskSocketEvent(
+      SOCKET_EVENTS.TASK_CANCEL,
+      validateTaskCancelSocketPayload,
+      payload,
+      ack,
+      (data) => orchestrator.cancelTask(data)
+    )
+  );
 
   socket.on('error', (error) => {
     logger.error('Socket error', {

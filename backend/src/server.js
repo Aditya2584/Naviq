@@ -4,6 +4,8 @@ import { connectDatabase, disconnectDatabase } from './config/database.js';
 import { closeSocketServer, createSocketServer } from './sockets/socketServer.js';
 import { createApp } from './app.js';
 import { logger } from './utils/logger.js';
+import { createAgentOrchestratorService } from './services/agentOrchestratorService.js';
+import { getSessionRoomName } from './sockets/socketEvents.js';
 
 let config;
 try {
@@ -13,9 +15,17 @@ try {
   process.exit(1);
 }
 
-const app = createApp(config);
+let io = null;
+const orchestrator = createAgentOrchestratorService(config, {
+  emitTaskEvent(sessionId, eventName, payload) {
+    if (!io || !sessionId) return;
+    io.to(getSessionRoomName(sessionId)).emit(eventName, payload);
+  },
+});
+
+const app = createApp(config, { orchestrator });
 const server = http.createServer(app);
-const io = createSocketServer(server, config);
+io = createSocketServer(server, config, { orchestrator });
 
 let isShuttingDown = false;
 
