@@ -17,6 +17,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "helmet": "^8.0.0",
+    "mongoose": "^9.13.2",
     "morgan": "^1.10.0"
   },
   "devDependencies": {

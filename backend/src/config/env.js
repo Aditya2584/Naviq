@@ -73,20 +73,62 @@ function parseAllowedOrigins(rawOrigins, nodeEnv) {
   return origins;
 }
 
+function parseMongoUri(rawUri, { required = false } = {}) {
+  const trimmed = typeof rawUri === 'string' ? rawUri.trim() : '';
+
+  if (!trimmed) {
+    if (required) {
+      throw new Error(
+        'Missing required environment variable: MONGODB_URI. Set it in backend/.env.'
+      );
+    }
+    return '';
+  }
+
+  if (!trimmed.startsWith('mongodb://') && !trimmed.startsWith('mongodb+srv://')) {
+    throw new Error(
+      'Invalid MONGODB_URI: must start with "mongodb://" or "mongodb+srv://".'
+    );
+  }
+
+  if (/<username>|<password>|<cluster-url>|<database-name>/i.test(trimmed)) {
+    throw new Error(
+      'Invalid MONGODB_URI: replace placeholder values in backend/.env with your real MongoDB Atlas connection details.'
+    );
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Invalid MONGODB_URI format.');
+  }
+
+  if (!parsed.hostname) {
+    throw new Error('Invalid MONGODB_URI: missing cluster/host name.');
+  }
+
+  return trimmed;
+}
+
 /**
  * Loads and validates backend environment configuration.
  * @param {Record<string, string | undefined>} [sourceEnv=process.env]
- * @returns {{ port: number, nodeEnv: string, allowedOrigins: string[], isProduction: boolean, isDevelopment: boolean }}
+ * @param {{ requireDatabase?: boolean }} [options={}]
  */
-export function loadEnvConfig(sourceEnv = process.env) {
+export function loadEnvConfig(sourceEnv = process.env, options = {}) {
   const nodeEnv = parseNodeEnv(sourceEnv.NODE_ENV);
   const port = parsePort(sourceEnv.PORT);
   const allowedOrigins = parseAllowedOrigins(sourceEnv.CLIENT_ORIGIN, nodeEnv);
+  const mongoUri = parseMongoUri(sourceEnv.MONGODB_URI, {
+    required: Boolean(options.requireDatabase),
+  });
 
   return {
     port,
     nodeEnv,
     allowedOrigins,
+    mongoUri,
     isProduction: nodeEnv === 'production',
     isDevelopment: nodeEnv === 'development',
   };

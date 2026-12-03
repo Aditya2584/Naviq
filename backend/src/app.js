@@ -46,8 +46,9 @@ function createCorsOptions(config) {
 /**
  * Creates and configures the Express application instance.
  * @param {{ port: number, nodeEnv: string, allowedOrigins: string[], isProduction: boolean }} config
+ * @param {{ getDatabaseStatus?: Function }} [deps={}]
  */
-export function createApp(config) {
+export function createApp(config, deps = {}) {
   const app = express();
 
   app.disable('x-powered-by');
@@ -61,7 +62,7 @@ export function createApp(config) {
   app.use(express.json({ limit: '100kb' }));
   app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
-  app.use('/api', createApiRouter(config));
+  app.use('/api', createApiRouter(config, deps));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(config));

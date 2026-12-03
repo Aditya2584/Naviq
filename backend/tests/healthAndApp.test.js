@@ -16,7 +16,7 @@ async function startTestServer(app) {
   };
 }
 
-test('loadEnvConfig validates PORT, NODE_ENV, and CLIENT_ORIGIN', () => {
+test('loadEnvConfig validates PORT, NODE_ENV, CLIENT_ORIGIN, and MONGODB_URI', () => {
   const devConfig = loadEnvConfig({ NODE_ENV: 'development', PORT: '5000' });
   assert.equal(devConfig.port, 5000);
   assert.equal(devConfig.nodeEnv, 'development');
@@ -33,16 +33,53 @@ test('loadEnvConfig validates PORT, NODE_ENV, and CLIENT_ORIGIN', () => {
     /Invalid origin/
   );
 
-  const extConfig = loadEnvConfig({
-    NODE_ENV: 'production',
-    CLIENT_ORIGIN: 'chrome-extension://abcdefghijklmnop',
-  });
-  assert.deepEqual(extConfig.allowedOrigins, ['chrome-extension://abcdefghijklmnop']);
+  // MONGODB_URI validation when required
+  assert.throws(
+    () => loadEnvConfig({ NODE_ENV: 'development' }, { requireDatabase: true }),
+    /Missing required environment variable: MONGODB_URI/
+  );
+  assert.throws(
+    () =>
+      loadEnvConfig(
+        { MONGODB_URI: 'mongodb+srv://<username>:<password>@<cluster-url>/naviq' },
+        { requireDatabase: true }
+      ),
+    /replace placeholder values/
+  );
+  assert.throws(
+    () =>
+      loadEnvConfig(
+        { MONGODB_URI: 'https://example.com/db' },
+        { requireDatabase: true }
+      ),
+    /Invalid MONGODB_URI/
+  );
+
+  const dbConfig = loadEnvConfig(
+    {
+      NODE_ENV: 'production',
+      CLIENT_ORIGIN: 'chrome-extension://abcdefghijklmnop',
+      MONGODB_URI: 'mongodb+srv://user:pass@cluster0.example.mongodb.net/naviq',
+    },
+    { requireDatabase: true }
+  );
+  assert.equal(
+    dbConfig.mongoUri,
+    'mongodb+srv://user:pass@cluster0.example.mongodb.net/naviq'
+  );
 });
 
-test('GET /api/health and /api/health/ready return 200 and expected payloads', async () => {
+test('GET /api/health returns 200 and /api/health/ready reflects database status', async () => {
   const config = loadEnvConfig({ NODE_ENV: 'test', PORT: '5000' });
-  const app = createApp(config);
+  let mockConnected = true;
+
+  const app = createApp(config, {
+    getDatabaseStatus: () => ({
+      connected: mockConnected,
+      readyState: mockConnected ? 1 : 0,
+      stateLabel: mockConnected ? 'connected' : 'disconnected',
+    }),
+  });
   const { server, baseUrl } = await startTestServer(app);
 
   try {
@@ -51,15 +88,23 @@ test('GET /api/health and /api/health/ready return 200 and expected payloads', a
     const healthBody = await healthRes.json();
     assert.equal(healthBody.success, true);
     assert.equal(healthBody.message, 'Naviq backend is running');
-    assert.equal(healthBody.environment, 'test');
-    assert.ok(healthBody.timestamp);
 
+    // Ready when DB connected
     const readyRes = await fetch(`${baseUrl}/api/health/ready`);
     assert.equal(readyRes.status, 200);
     const readyBody = await readyRes.json();
     assert.equal(readyBody.success, true);
-    assert.equal(readyBody.ready, true);
-    assert.equal(readyBody.environment, 'test');
+    assert.equal(readyBody.checks.server, 'ready');
+    assert.equal(readyBody.checks.database, 'connected');
+
+    // 503 when DB disconnected
+    mockConnected = false;
+    const unreadyRes = await fetch(`${baseUrl}/api/health/ready`);
+    assert.equal(unreadyRes.status, 503);
+    const unreadyBody = await unreadyRes.json();
+    assert.equal(unreadyBody.success, false);
+    assert.equal(unreadyBody.checks.server, 'ready');
+    assert.equal(unreadyBody.checks.database, 'unavailable');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

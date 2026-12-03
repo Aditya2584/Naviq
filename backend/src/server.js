@@ -1,11 +1,12 @@
 import http from 'http';
 import { loadEnvConfig } from './config/env.js';
+import { connectDatabase, disconnectDatabase } from './config/database.js';
 import { createApp } from './app.js';
 import { logger } from './utils/logger.js';
 
 let config;
 try {
-  config = loadEnvConfig();
+  config = loadEnvConfig(process.env, { requireDatabase: true });
 } catch (error) {
   logger.error('Invalid environment configuration', { message: error.message });
   process.exit(1);
@@ -16,27 +17,42 @@ const server = http.createServer(app);
 
 let isShuttingDown = false;
 
+async function closeResources() {
+  if (server.listening) {
+    await new Promise((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+    logger.info('HTTP server closed cleanly.');
+  }
+
+  await disconnectDatabase();
+  logger.info('Database connection closed cleanly.');
+}
+
 function shutdown(signal, exitCode = 0) {
   if (isShuttingDown) return;
   isShuttingDown = true;
 
-  logger.info(`Received ${signal}. Closing HTTP server gracefully...`);
+  logger.info(`Received ${signal}. Starting graceful shutdown...`);
 
   const forceExitTimer = setTimeout(() => {
     logger.error('Forced shutdown after timeout.');
     process.exit(1);
-  }, 5000);
+  }, 8000);
   forceExitTimer.unref();
 
-  server.close((err) => {
-    clearTimeout(forceExitTimer);
-    if (err) {
-      logger.error('Error while closing HTTP server', { message: err.message });
+  closeResources()
+    .then(() => {
+      clearTimeout(forceExitTimer);
+      process.exit(exitCode);
+    })
+    .catch((err) => {
+      clearTimeout(forceExitTimer);
+      logger.error('Error during graceful shutdown', {
+        message: err?.message || String(err),
+      });
       process.exit(1);
-    }
-    logger.info('HTTP server closed cleanly.');
-    process.exit(exitCode);
-  });
+    });
 }
 
 server.on('error', (error) => {
@@ -47,7 +63,7 @@ server.on('error', (error) => {
   } else {
     logger.error('HTTP server startup error', { message: error.message });
   }
-  process.exit(1);
+  shutdown('serverError', 1);
 });
 
 process.on('SIGINT', () => shutdown('SIGINT', 0));
@@ -64,9 +80,23 @@ process.on('unhandledRejection', (reason) => {
   shutdown('unhandledRejection', 1);
 });
 
-server.listen(config.port, () => {
-  logger.info('Naviq backend started', {
-    port: config.port,
-    environment: config.nodeEnv,
+async function startServer() {
+  try {
+    await connectDatabase(config.mongoUri);
+  } catch (error) {
+    logger.error(
+      'Database connection failed. Refusing to start HTTP server.',
+      { message: error?.message || 'Unable to connect to MongoDB.' }
+    );
+    process.exit(1);
+  }
+
+  server.listen(config.port, () => {
+    logger.info('Naviq backend started', {
+      port: config.port,
+      environment: config.nodeEnv,
+    });
   });
-});
+}
+
+startServer();
