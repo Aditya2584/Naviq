@@ -23,6 +23,15 @@ export function createErrorHandler(config) {
       code = 'CORS_FORBIDDEN';
       message = 'Origin not allowed by CORS.';
     } else if (
+      err?.isOperational === true &&
+      Number.isInteger(err?.statusCode) &&
+      err.statusCode >= 400 &&
+      err.statusCode < 600
+    ) {
+      statusCode = err.statusCode;
+      code = err.code || 'BAD_REQUEST';
+      message = err.message || 'Request failed.';
+    } else if (
       Number.isInteger(err?.statusCode) &&
       err.statusCode >= 400 &&
       err.statusCode < 500
@@ -44,7 +53,7 @@ export function createErrorHandler(config) {
       error: {
         code,
         message:
-          statusCode >= 500 && config.isProduction
+          statusCode >= 500 && config.isProduction && !err?.isOperational
             ? 'An internal server error occurred.'
             : message,
       },

@@ -1,0 +1,108 @@
+import '../prompts/templates/intentUnderstandingPrompt.js';
+import '../prompts/templates/intentClarificationPrompt.js';
+import {
+  INTENT_UNDERSTANDING_TEMPLATE_ID,
+  INTENT_UNDERSTANDING_TEMPLATE_VERSION,
+} from '../prompts/templates/intentUnderstandingPrompt.js';
+import {
+  INTENT_CLARIFICATION_TEMPLATE_ID,
+  INTENT_CLARIFICATION_TEMPLATE_VERSION,
+} from '../prompts/templates/intentClarificationPrompt.js';
+import {
+  intentModelOutputSchema,
+  intentRepresentationSchema,
+} from '../utils/intentSchemas.js';
+import {
+  evaluateIntentClarification,
+  mergeClarificationSafely,
+} from './clarificationEngine.js';
+import { AiServiceError } from './geminiService.js';
+import { createStructuredAiService } from './structuredAiService.js';
+
+/**
+ * High-level Intent Understanding and Multi-Turn Clarification Service.
+ * Reuses Phase 4.2's Structured AI Service and Prompt Registry.
+ */
+export function createIntentService(config, deps = {}) {
+  const structuredAiService =
+    deps.structuredAiService || createStructuredAiService(config, deps);
+
+  async function understandIntent(task) {
+    const { data: modelOutput, meta } =
+      await structuredAiService.runStructuredPrompt({
+        templateId: INTENT_UNDERSTANDING_TEMPLATE_ID,
+        templateVersion: INTENT_UNDERSTANDING_TEMPLATE_VERSION,
+        variables: { task },
+        responseSchema: intentModelOutputSchema,
+      });
+
+    const draft = {
+      originalInstruction: task.trim(),
+      goal: modelOutput.goal,
+      category: modelOutput.category,
+      confidence: Math.min(1, Math.max(0, Number(modelOutput.confidence) || 0)),
+      entities: modelOutput.entities,
+      constraints: modelOutput.constraints,
+      missingInformation: modelOutput.missingInformation,
+      ambiguities: modelOutput.ambiguities,
+      clarificationUpdates: [],
+      unsupportedReason: modelOutput.unsupportedReason ?? null,
+    };
+
+    const evaluated = evaluateIntentClarification(draft);
+    const validated = intentRepresentationSchema.parse(evaluated);
+
+    return {
+      data: validated,
+      meta,
+    };
+  }
+
+  async function clarifyIntent(previousIntent, clarificationResponse) {
+    const parsedPrev = intentRepresentationSchema.safeParse(previousIntent);
+    if (!parsedPrev.success) {
+      throw new AiServiceError(
+        400,
+        'VALIDATION_ERROR',
+        'Invalid existing intent representation.'
+      );
+    }
+
+    const { data: modelOutput, meta } =
+      await structuredAiService.runStructuredPrompt({
+        templateId: INTENT_CLARIFICATION_TEMPLATE_ID,
+        templateVersion: INTENT_CLARIFICATION_TEMPLATE_VERSION,
+        variables: {
+          originalInstruction: parsedPrev.data.originalInstruction,
+          currentIntentJson: JSON.stringify({
+            goal: parsedPrev.data.goal,
+            category: parsedPrev.data.category,
+            entities: parsedPrev.data.entities,
+            constraints: parsedPrev.data.constraints,
+            missingInformation: parsedPrev.data.missingInformation,
+            ambiguities: parsedPrev.data.ambiguities,
+          }),
+          clarificationResponse,
+        },
+        responseSchema: intentModelOutputSchema,
+      });
+
+    const merged = mergeClarificationSafely(
+      parsedPrev.data,
+      modelOutput,
+      clarificationResponse
+    );
+    const evaluated = evaluateIntentClarification(merged);
+    const validated = intentRepresentationSchema.parse(evaluated);
+
+    return {
+      data: validated,
+      meta,
+    };
+  }
+
+  return {
+    understandIntent,
+    clarifyIntent,
+  };
+}

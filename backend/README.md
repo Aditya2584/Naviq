@@ -43,6 +43,44 @@ Configure locally in `backend/.env` (see `.env.example`):
 - `SOCKET_RATE_LIMIT_WINDOW_MS` (default `10000`)
 - `SOCKET_RATE_LIMIT_MAX_EVENTS` (default `30`)
 - `SOCKET_MAX_CONNECTIONS_PER_IP` (default `20`)
+- `GEMINI_API_KEY` (kept exclusively on the backend; never expose to the extension)
+- `GEMINI_MODEL` (default `gemini-4-hydrogen`)
+- `AI_REQUEST_TIMEOUT` (default `15000` ms)
+- `ENABLE_AI_TEST_ENDPOINT` (default `false`; gates `POST /api/ai/test` in production)
+
+## Gemini AI Integration
+
+- **SDK & Model:** Uses Google's official `@google/genai` SDK (`GoogleGenAI`) with `gemini-4-hydrogen` by default.
+- **Service Layer:** All Gemini calls are encapsulated in `backend/src/services/geminiService.js` (`generateText`, `generateStructuredJson`), keeping route handlers decoupled from provider SDK details.
+- **Structured Output & Error Handling:** `generateStructuredJson` uses `responseMimeType: 'application/json'` and validates responses against strict Zod schemas. Errors are normalized into safe operational codes (`AI_NOT_CONFIGURED`, `AI_AUTH_ERROR`, `AI_RATE_LIMITED`, `AI_MODEL_UNAVAILABLE`, `AI_TIMEOUT`, `AI_EMPTY_RESPONSE`, `AI_INVALID_STRUCTURED_OUTPUT`, `AI_PROVIDER_ERROR`) without leaking API keys or stack traces.
+- **Development Test Endpoint:** `POST /api/ai/test` accepts `{ "prompt": "..." }` (disabled in production unless `ENABLE_AI_TEST_ENDPOINT=true`).
+
+## Prompt Engineering & Structured Output Framework
+
+- **Prompt Management (`backend/src/prompts/`):**
+  - `promptRegistry.js` registers versioned templates (`id@version`, e.g., `task-analysis@1.0.0`), validates dynamic template variables with Zod, and separates trusted `systemInstruction` from delimited untrusted user input (`<USER_TASK_DATA>...</USER_TASK_DATA>`).
+- **5-Stage Structured Pipeline (`backend/src/services/structuredAiService.js`):**
+  1. Prompt definition & variable validation (`buildPrompt`)
+  2. Model generation (`geminiService` with `responseMimeType: 'application/json'`)
+  3. Safe JSON parsing
+  4. Strict Zod `.strict()` schema validation (rejects missing or unexpected fields such as actions, selectors, or scripts)
+  5. Response normalization (`normalizeTaskSummary`)
+- **Task Summary Test Endpoint (`POST /api/ai/analyze-test`):**
+  - Request: `{ "task": "Find the cheapest flight from Bengaluru to Patna next Friday." }`
+  - Response: `{ "success": true, "data": { "goal": "...", "entities": [...], "constraints": [...], "missingInformation": [...], "requiresClarification": false }, "meta": { "templateId": "task-analysis", "promptVersion": "1.0.0", "model": "gemini-4-hydrogen" } }`
+  - Disabled in production unless `ENABLE_AI_TEST_ENDPOINT=true`.
+- **Security Note:** Prompt instructions alone are **not** a security boundary. All untrusted user inputs and model outputs are validated deterministically by strict Zod schemas and backend route guards.
+
+## Intent Understanding & Clarification Engine
+
+- **Intent Service (`backend/src/services/intentService.js`):** Parses natural-language instructions using `intent-understanding@1.0.0` and `intent-clarification@1.0.0` templates into `intentRepresentationSchema`.
+- **Supported Categories:** `SEARCH`, `NAVIGATE`, `EXTRACT_INFORMATION`, `COMPARE`, `FORM_FILLING`, `PURCHASE`, `BOOKING`, `COMMUNICATION`, `DATA_MANAGEMENT`, `OTHER`.
+- **Clarification Engine (`backend/src/services/clarificationEngine.js`):** Deterministically evaluates `READY`, `NEEDS_CLARIFICATION`, `UNSUPPORTED`, and `INVALID`, generates non-redundant clarification questions, and safely merges multi-turn clarification updates without silently overwriting prior constraints.
+- **Development Endpoints:**
+  - `POST /api/ai/understand-test` (`{ "task": "..." }`)
+  - `POST /api/ai/clarify-test` (`{ "intent": { ... }, "response": "..." }`)
+  - Disabled in production unless `ENABLE_AI_TEST_ENDPOINT=true`.
+- **Limitation:** Multi-turn clarification relies on explicit caller-provided `intent` state (no persistent conversation memory or database history in Phase 4.3).
 
 ## Commands
 

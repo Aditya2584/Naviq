@@ -155,6 +155,28 @@ export function loadEnvConfig(sourceEnv = process.env, options = {}) {
     { min: 1, max: 1000 }
   );
 
+  const rawGeminiKey =
+    typeof sourceEnv.GEMINI_API_KEY === 'string' ? sourceEnv.GEMINI_API_KEY.trim() : '';
+  const geminiApiKey =
+    rawGeminiKey && !/your-gemini-api-key|<gemini-api-key>/i.test(rawGeminiKey)
+      ? rawGeminiKey
+      : '';
+
+  const geminiModel =
+    typeof sourceEnv.GEMINI_MODEL === 'string' && sourceEnv.GEMINI_MODEL.trim()
+      ? sourceEnv.GEMINI_MODEL.trim()
+      : 'gemini-4-hydrogen';
+
+  const aiRequestTimeoutMs = parsePositiveInt(
+    sourceEnv.AI_REQUEST_TIMEOUT,
+    15000,
+    'AI_REQUEST_TIMEOUT',
+    { min: 1000, max: 120000 }
+  );
+
+  const enableAiTestEndpoint =
+    String(sourceEnv.ENABLE_AI_TEST_ENDPOINT || '').toLowerCase() === 'true';
+
   return {
     port,
     nodeEnv,
@@ -165,6 +187,10 @@ export function loadEnvConfig(sourceEnv = process.env, options = {}) {
     socketRateLimitWindowMs,
     socketRateLimitMaxEvents,
     socketMaxConnectionsPerIp,
+    geminiApiKey,
+    geminiModel,
+    aiRequestTimeoutMs,
+    enableAiTestEndpoint,
     isProduction: nodeEnv === 'production',
     isDevelopment: nodeEnv === 'development',
   };
