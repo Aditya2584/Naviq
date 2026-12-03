@@ -1,0 +1,93 @@
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+const VALID_ENVIRONMENTS = new Set(['development', 'test', 'production']);
+
+function parsePort(rawPort) {
+  if (rawPort === undefined || rawPort === null || String(rawPort).trim() === '') {
+    return 5000;
+  }
+
+  const parsed = Number(rawPort);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error(
+      `Invalid PORT "${rawPort}". PORT must be an integer between 1 and 65535.`
+    );
+  }
+  return parsed;
+}
+
+function parseNodeEnv(rawEnv) {
+  const value =
+    rawEnv === undefined || rawEnv === null || String(rawEnv).trim() === ''
+      ? 'development'
+      : String(rawEnv).trim();
+
+  if (!VALID_ENVIRONMENTS.has(value)) {
+    throw new Error(
+      `Invalid NODE_ENV "${value}". Expected one of: development, test, production.`
+    );
+  }
+  return value;
+}
+
+function parseAllowedOrigins(rawOrigins, nodeEnv) {
+  if (!rawOrigins || String(rawOrigins).trim() === '') {
+    return [];
+  }
+
+  const origins = String(rawOrigins)
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  for (const origin of origins) {
+    if (origin === '*') {
+      if (nodeEnv === 'production') {
+        throw new Error(
+          'Wildcard "*" is not allowed in CLIENT_ORIGIN when NODE_ENV is "production".'
+        );
+      }
+      continue;
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      throw new Error(`Invalid origin in CLIENT_ORIGIN: "${origin}".`);
+    }
+
+    if (
+      parsed.protocol !== 'http:' &&
+      parsed.protocol !== 'https:' &&
+      parsed.protocol !== 'chrome-extension:'
+    ) {
+      throw new Error(
+        `Unsupported origin protocol in CLIENT_ORIGIN: "${origin}".`
+      );
+    }
+  }
+
+  return origins;
+}
+
+/**
+ * Loads and validates backend environment configuration.
+ * @param {Record<string, string | undefined>} [sourceEnv=process.env]
+ * @returns {{ port: number, nodeEnv: string, allowedOrigins: string[], isProduction: boolean, isDevelopment: boolean }}
+ */
+export function loadEnvConfig(sourceEnv = process.env) {
+  const nodeEnv = parseNodeEnv(sourceEnv.NODE_ENV);
+  const port = parsePort(sourceEnv.PORT);
+  const allowedOrigins = parseAllowedOrigins(sourceEnv.CLIENT_ORIGIN, nodeEnv);
+
+  return {
+    port,
+    nodeEnv,
+    allowedOrigins,
+    isProduction: nodeEnv === 'production',
+    isDevelopment: nodeEnv === 'development',
+  };
+}

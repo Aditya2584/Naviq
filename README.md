@@ -2,7 +2,7 @@
 
 **Naviq** is an independent AI-powered browser automation platform built as a Chrome Extension (Manifest V3). It is designed to let users provide natural-language instructions so an AI agent can autonomously interact with websites, navigate pages, extract information, fill forms, recover from errors, and complete workflows with human approval.
 
-> **Current Status:** Phase 2 Complete — DOM Inspection, Interactive Element Detection, Target Resolution, Action Execution (`click`, `type`, `clear`, `focus`), Scrolling, and Safe Page Navigation.
+> **Current Status:** Phase 2 Complete (Chrome Extension DOM & Action Engine) + Phase 3.1 Complete (Node.js + Express Backend Foundation).
 
 ## Project Structure
 
@@ -70,6 +70,39 @@ For popup UI development:
 cd extension
 npm run dev
 ```
+
+## Backend Setup (`backend/`)
+
+### Prerequisites
+- **Node.js** `>= 20.0.0` (verified with `v24.12.0`)
+- **npm** `>= 9` (verified with `11.6.2`)
+
+### Installation & Environment
+
+```bash
+cd backend
+npm install
+cp .env.example .env
+```
+
+Environment variables (`backend/.env`):
+- `PORT` (default `5000`)
+- `NODE_ENV` (`development` | `test` | `production`)
+- `CLIENT_ORIGIN` (comma-separated CORS allowlist; add `chrome-extension://<your-extension-id>` when integrating the extension)
+
+### Commands
+
+```bash
+cd backend
+npm run dev     # Development server with nodemon
+npm start       # Production startup (node src/server.js)
+npm test        # Run backend unit & HTTP tests
+```
+
+### Health Endpoints
+
+- `GET /api/health` — Returns backend liveness status, environment, and timestamp.
+- `GET /api/health/ready` — Returns backend readiness status.
 
 ## Loading & Testing in Chrome
 
