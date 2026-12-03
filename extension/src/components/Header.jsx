@@ -19,6 +19,16 @@ const STATUS_STYLES = {
     pill: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
     dot: 'bg-indigo-400 animate-pulse',
   },
+  resolving: {
+    label: 'Resolving target',
+    pill: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
+    dot: 'bg-indigo-400 animate-pulse',
+  },
+  executing: {
+    label: 'Executing action',
+    pill: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
+    dot: 'bg-indigo-400 animate-pulse',
+  },
   success: {
     label: 'Ready',
     pill: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400',

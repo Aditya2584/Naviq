@@ -3,11 +3,15 @@ import Header from '../components/Header.jsx';
 import Footer from '../components/Footer.jsx';
 import InspectionSummary from '../components/InspectionSummary.jsx';
 import InteractiveElementsPanel from '../components/InteractiveElementsPanel.jsx';
+import TargetResolverPanel from '../components/TargetResolverPanel.jsx';
+import ActionExecutorPanel from '../components/ActionExecutorPanel.jsx';
 import { DEFAULT_TARGET_URL } from '../shared/messages.js';
 import {
   detectInteractiveElements,
+  executeBrowserAction,
   inspectCurrentPage,
   openBrowserTab,
+  resolveTargetElement,
 } from '../services/browserMessaging.js';
 
 function SpinnerIcon() {
@@ -42,13 +46,18 @@ export default function Popup() {
   const [feedback, setFeedback] = useState(null);
   const [inspectionData, setInspectionData] = useState(null);
   const [interactiveData, setInteractiveData] = useState(null);
+  const [targetResult, setTargetResult] = useState(null);
+  const [actionResult, setActionResult] = useState(null);
   const isBusyRef = useRef(false);
 
   const trimmedInstruction = instruction.trim();
   const isOpening = status === 'opening';
   const isInspecting = status === 'inspecting';
   const isDetecting = status === 'detecting';
-  const isBusy = isOpening || isInspecting || isDetecting;
+  const isResolving = status === 'resolving';
+  const isExecuting = status === 'executing';
+  const isBusy =
+    isOpening || isInspecting || isDetecting || isResolving || isExecuting;
   const isStartDisabled = trimmedInstruction.length === 0 || isBusy;
 
   const handleInputChange = (e) => {
@@ -145,6 +154,40 @@ export default function Popup() {
           detail: response.error || 'Unable to scan interactive elements on this page.',
         });
       }
+    } finally {
+      isBusyRef.current = false;
+    }
+  };
+
+  const handleResolveTarget = async (target) => {
+    if (isBusyRef.current || isBusy) return;
+
+    isBusyRef.current = true;
+    setStatus('resolving');
+    setFeedback(null);
+    setTargetResult(null);
+
+    try {
+      const response = await resolveTargetElement(target);
+      setTargetResult(response);
+      setStatus(response.success ? 'success' : 'error');
+    } finally {
+      isBusyRef.current = false;
+    }
+  };
+
+  const handleExecuteAction = async (action) => {
+    if (isBusyRef.current || isBusy) return;
+
+    isBusyRef.current = true;
+    setStatus('executing');
+    setFeedback(null);
+    setActionResult(null);
+
+    try {
+      const response = await executeBrowserAction(action);
+      setActionResult(response);
+      setStatus(response.success ? 'success' : 'error');
     } finally {
       isBusyRef.current = false;
     }
@@ -305,6 +348,18 @@ export default function Popup() {
 
         <InspectionSummary data={inspectionData} />
         <InteractiveElementsPanel data={interactiveData} />
+        <TargetResolverPanel
+          isBusy={isBusy}
+          onResolve={handleResolveTarget}
+          result={targetResult}
+        />
+        <ActionExecutorPanel
+          elements={interactiveData?.interactiveElements || []}
+          isBusy={isBusy}
+          onScanElements={handleDetectInteractive}
+          onExecute={handleExecuteAction}
+          result={actionResult}
+        />
       </section>
 
       <Footer />

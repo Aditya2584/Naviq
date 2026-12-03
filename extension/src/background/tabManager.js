@@ -132,7 +132,11 @@ function sendMessageToTab(tabId, message, timeoutMs = TAB_MESSAGE_TIMEOUT_MS) {
  * @param {object} [payload]
  * @returns {Promise<object>}
  */
-async function runContentScriptAction(contentMessageType, payload = {}) {
+async function runContentScriptAction(
+  contentMessageType,
+  payload = {},
+  { passThrough = false } = {}
+) {
   if (typeof chrome === 'undefined' || !chrome.tabs?.query || !chrome.scripting?.executeScript) {
     throw new Error('Required Chrome scripting or tabs APIs are unavailable.');
   }
@@ -194,6 +198,10 @@ async function runContentScriptAction(contentMessageType, payload = {}) {
     throw new Error('Received an invalid response from the page inspector.');
   }
 
+  if (passThrough) {
+    return response;
+  }
+
   if (!response.success || !response.data) {
     throw new Error(response.error || 'Page inspection failed on the active tab.');
   }
@@ -248,4 +256,20 @@ export function inspectActiveTab(limits) {
 
 export function detectInteractiveElementsOnActiveTab(limits) {
   return runContentScriptAction(CONTENT_MESSAGE_TYPES.DETECT_INTERACTIVE, { limits });
+}
+
+export function resolveTargetOnActiveTab(target, options) {
+  return runContentScriptAction(
+    CONTENT_MESSAGE_TYPES.RESOLVE_TARGET,
+    { target, options },
+    { passThrough: true }
+  );
+}
+
+export function executeActionOnActiveTab(action) {
+  return runContentScriptAction(
+    CONTENT_MESSAGE_TYPES.EXECUTE_ACTION,
+    { action },
+    { passThrough: true }
+  );
 }

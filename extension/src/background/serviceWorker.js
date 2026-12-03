@@ -11,8 +11,10 @@ import {
 } from '../shared/messages.js';
 import {
   detectInteractiveElementsOnActiveTab,
+  executeActionOnActiveTab,
   inspectActiveTab,
   openTab,
+  resolveTargetOnActiveTab,
 } from './tabManager.js';
 
 chrome.runtime.onInstalled.addListener((details) => {
@@ -115,6 +117,54 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               error?.message || 'Failed to detect interactive elements.'
             )
           );
+        });
+
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.RESOLVE_TARGET) {
+      const payload =
+        typeof message.payload === 'object' && message.payload !== null
+          ? message.payload
+          : {};
+
+      resolveTargetOnActiveTab(payload.target, payload.options)
+        .then((resolutionResult) => {
+          sendResponse(resolutionResult);
+        })
+        .catch((error) => {
+          console.error('[Naviq][SW] Error handling RESOLVE_TARGET:', error);
+          sendResponse({
+            success: false,
+            status: 'INVALID_TARGET',
+            data: null,
+            candidates: [],
+            error: error?.message || 'Failed to resolve target element.',
+          });
+        });
+
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.EXECUTE_ACTION) {
+      const payload =
+        typeof message.payload === 'object' && message.payload !== null
+          ? message.payload
+          : {};
+
+      executeActionOnActiveTab(payload.action)
+        .then((executionResult) => {
+          sendResponse(executionResult);
+        })
+        .catch((error) => {
+          console.error('[Naviq][SW] Error handling EXECUTE_ACTION:', error);
+          sendResponse({
+            success: false,
+            actionId: payload.action?.actionId || 'action-error',
+            status: 'FAILED',
+            data: null,
+            error: error?.message || 'Failed to execute browser action.',
+          });
         });
 
       return true;

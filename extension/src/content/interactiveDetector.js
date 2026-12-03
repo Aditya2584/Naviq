@@ -11,6 +11,10 @@ import {
   normalizeText,
 } from './domUtils.js';
 import { identifyElement } from './elementIdentifier.js';
+import {
+  registerElementReference,
+  resetElementRegistry,
+} from './elementRegistry.js';
 
 export const DEFAULT_DETECTION_LIMITS = {
   maxElements: 150,
@@ -192,6 +196,7 @@ export function detectInteractiveElements(customLimits = {}) {
   const candidates = document.querySelectorAll(CANDIDATE_SELECTOR);
   const seen = new Set();
   const interactiveElements = [];
+  resetElementRegistry();
   const summary = {
     total: 0,
     clickable: 0,
@@ -227,8 +232,7 @@ export function detectInteractiveElements(customLimits = {}) {
         : null;
 
     const elementId = `element-${interactiveElements.length + 1}`;
-
-    interactiveElements.push({
+    const elementRecord = {
       elementId,
       tagName: el.tagName,
       category,
@@ -248,7 +252,10 @@ export function detectInteractiveElements(customLimits = {}) {
       checked: extractCheckedState(el, category),
       selected: extractSelectedState(el),
       inForm: Boolean(el.closest('form')),
-    });
+    };
+
+    registerElementReference(elementId, el, elementRecord);
+    interactiveElements.push(elementRecord);
 
     summary.total += 1;
     if (category === 'clickable') summary.clickable += 1;

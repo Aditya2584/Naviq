@@ -84,3 +84,14 @@ export function detectInteractiveElements(limits) {
     limits,
   });
 }
+
+export function resolveTargetElement(target, options) {
+  return sendMessageToBackground(MESSAGE_TYPES.RESOLVE_TARGET, {
+    target,
+    options,
+  });
+}
+
+export function executeBrowserAction(action) {
+  return sendMessageToBackground(MESSAGE_TYPES.EXECUTE_ACTION, { action });
+}
