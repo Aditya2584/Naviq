@@ -55,11 +55,12 @@ naviq/
 - **npm** (v9+ recommended; verified with v11.6.2)
 - **Google Chrome** (or any Chromium-based browser supporting Manifest V3)
 
-## Installation & Build
+## Installation, Tests & Build
 
 ```bash
 cd extension
 npm install
+npm test
 npm run build
 ```
 
@@ -85,8 +86,16 @@ npm run dev
 - Manifest V3 extension using minimal permissions (`activeTab`, `scripting`).
 - Read-only DOM inspection and interactive element detection with zero password/value extraction.
 - Target resolution engine with weighted scoring, contradiction checks, ambiguity detection, and `WeakRef` stale-element tracking.
-- Controlled action execution (`click`, `type`, `clear`, `focus`, `scroll`, `scrollIntoView`) with safety blocks (`APPROVAL_REQUIRED` / `BLOCKED`) and post-action verification.
-- Safe browser navigation (`navigate`, `back`, `forward`, `reload`) with protocol validation, bounded timeouts, tab-closure detection, and automatic content-script reinjection.
+- Controlled action execution (`click`, `type`, `clear`, `focus`, `scroll`, `scrollIntoView`) with safety blocks (`APPROVAL_REQUIRED` / `ACTION_BLOCKED`), post-action verification, max-1 stale-element/content-script recovery, per-tab concurrency locking, and standardized error classification.
+- Safe browser navigation (`navigate`, `back`, `forward`, `reload`) with protocol validation, bounded timeouts, tab-closure detection, SPA/full navigation tracking, and automatic content-script reinjection.
+
+## Permissions & `activeTab` Behavior
+
+Naviq requests only the minimum Manifest V3 permissions required for user-initiated inspection and automation:
+- `activeTab`
+- `scripting`
+
+No broad host permissions (`<all_urls>`) or `"tabs"` permission are requested. Because `activeTab` grants temporary access to the currently active tab when the user opens the popup, navigating to a **different origin** while the popup remains open may cause Chrome to restrict content-script reinjection until the user re-opens or re-invokes the extension on the new origin. In that situation, `navigationManager.js` reports `contentScriptReady: false` gracefully without crashing.
 
 ## Features Not Implemented Yet
 

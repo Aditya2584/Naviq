@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Header from '../components/Header.jsx';
 import Footer from '../components/Footer.jsx';
 import InspectionSummary from '../components/InspectionSummary.jsx';
@@ -9,6 +9,7 @@ import { DEFAULT_TARGET_URL } from '../shared/messages.js';
 import {
   detectInteractiveElements,
   executeBrowserAction,
+  fetchActiveTabInfo,
   inspectCurrentPage,
   openBrowserTab,
   resolveTargetElement,
@@ -48,7 +49,21 @@ export default function Popup() {
   const [interactiveData, setInteractiveData] = useState(null);
   const [targetResult, setTargetResult] = useState(null);
   const [actionResult, setActionResult] = useState(null);
+  const [actionHistory, setActionHistory] = useState([]);
+  const [activeTabInfo, setActiveTabInfo] = useState(null);
   const isBusyRef = useRef(false);
+  const latestActionRequestIdRef = useRef(null);
+
+  const refreshActiveTabInfo = async () => {
+    const res = await fetchActiveTabInfo();
+    if (res.success && res.data) {
+      setActiveTabInfo(res.data);
+    }
+  };
+
+  useEffect(() => {
+    refreshActiveTabInfo();
+  }, []);
 
   const trimmedInstruction = instruction.trim();
   const isOpening = status === 'opening';
@@ -171,6 +186,12 @@ export default function Popup() {
       const response = await resolveTargetElement(target);
       setTargetResult(response);
       setStatus(response.success ? 'success' : 'error');
+      if (
+        response.success &&
+        ['navigate', 'back', 'forward', 'reload'].includes(action.type)
+      ) {
+        refreshActiveTabInfo();
+      }
     } finally {
       isBusyRef.current = false;
     }
@@ -179,15 +200,46 @@ export default function Popup() {
   const handleExecuteAction = async (action) => {
     if (isBusyRef.current || isBusy) return;
 
+    const requestId =
+      action?.requestId ||
+      (typeof crypto !== 'undefined' && crypto.randomUUID
+        ? `req-${crypto.randomUUID()}`
+        : `req-${Date.now()}`);
+
+    latestActionRequestIdRef.current = requestId;
     isBusyRef.current = true;
     setStatus('executing');
     setFeedback(null);
     setActionResult(null);
 
     try {
-      const response = await executeBrowserAction(action);
+      const response = await executeBrowserAction({ ...action, requestId });
+
+      // Prevent stale results from overwriting newer action results
+      if (latestActionRequestIdRef.current !== requestId) {
+        return;
+      }
+
       setActionResult(response);
+      setActionHistory((prev) => [
+        {
+          actionId: response.actionId || action.actionId,
+          actionType: response.actionType || action.type,
+          status: response.status || (response.success ? 'SUCCESS' : 'EXECUTION_FAILED'),
+          verified: Boolean(response.verified ?? response.details?.verified),
+          recoveryAttempted: Boolean(response.recoveryAttempted),
+          durationMs: response.durationMs ?? null,
+          errorCode: response.error?.code || null,
+        },
+        ...prev.slice(0, 9),
+      ]);
       setStatus(response.success ? 'success' : 'error');
+      if (
+        response.success &&
+        ['navigate', 'back', 'forward', 'reload'].includes(action.type)
+      ) {
+        refreshActiveTabInfo();
+      }
     } finally {
       isBusyRef.current = false;
     }
@@ -204,6 +256,24 @@ export default function Popup() {
         <p className="mt-1 text-xs text-zinc-400 leading-relaxed">
           Tell Naviq what you want to accomplish on the web.
         </p>
+        {activeTabInfo && (
+          <div className="mt-2.5 rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-2.5 py-1.5 text-[10px] space-y-0.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-medium text-zinc-200" title={activeTabInfo.title}>
+                {activeTabInfo.title || 'Active Tab'}
+              </span>
+              <span className="shrink-0 text-zinc-500">
+                {inspectionData ? 'DOM Inspected' : 'Not inspected'}
+                {interactiveData
+                  ? ` · ${interactiveData.summary?.total ?? interactiveData.interactiveElements?.length ?? 0} elements`
+                  : ''}
+              </span>
+            </div>
+            <div className="truncate text-zinc-500" title={activeTabInfo.url}>
+              {activeTabInfo.url || 'Restricted or unavailable URL'}
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="mt-4 space-y-2.5">
@@ -359,6 +429,7 @@ export default function Popup() {
           onScanElements={handleDetectInteractive}
           onExecute={handleExecuteAction}
           result={actionResult}
+          history={actionHistory}
         />
       </section>
 

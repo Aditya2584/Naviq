@@ -4,7 +4,13 @@
  * tab-closure handling, and post-navigation content script reinjection.
  */
 
-import { checkInspectableUrl, ensureContentScript } from './tabManager.js';
+import {
+  acquireTabLock,
+  checkInspectableUrl,
+  ensureContentScript,
+  releaseTabLock,
+} from './tabManager.js';
+import { ERROR_CODES, createStructuredError } from '../shared/actionErrors.js';
 
 const NAVIGATION_TIMEOUT_MS = 15000;
 const SPA_SETTLE_DELAY_MS = 1200;
@@ -24,16 +30,35 @@ function pruneRecentNavActions(now = Date.now()) {
 function buildNavResult({
   success,
   actionId,
+  requestId = null,
   status,
   actionType,
+  verified = false,
+  recoveryAttempted = false,
+  recoverySucceeded = false,
+  durationMs = 0,
   details = null,
-  error = null,
+  errorCode = null,
+  errorMessage = null,
 }) {
+  const error = success
+    ? null
+    : createStructuredError(
+        errorCode || status,
+        errorMessage || 'Navigation failed.',
+        actionId
+      );
+
   return {
     success,
     actionId,
+    requestId,
     status,
     actionType,
+    verified,
+    recoveryAttempted,
+    recoverySucceeded,
+    durationMs,
     details,
     data: details,
     error,
@@ -81,67 +106,73 @@ function validateNavigationUrl(rawUrl) {
   return { valid: true, url: parsed.toString() };
 }
 
-function waitForNavigationReady(tabId, actionType, previousUrl) {
-  return new Promise((resolve) => {
-    let settled = false;
-    let sawLoading = false;
-    let spaTimer = null;
+function createNavigationWaiter(tabId, actionType, previousUrl) {
+  let settled = false;
+  let sawLoading = false;
+  let spaTimer = null;
+  let timeoutTimer = null;
+  let resolvePromise = null;
 
-    const cleanup = () => {
-      clearTimeout(timeoutTimer);
-      if (spaTimer) clearTimeout(spaTimer);
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-      chrome.tabs.onRemoved.removeListener(onRemoved);
-    };
+  const cleanup = () => {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    if (spaTimer) clearTimeout(spaTimer);
+    chrome.tabs.onUpdated.removeListener(onUpdated);
+    chrome.tabs.onRemoved.removeListener(onRemoved);
+  };
 
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(result);
-    };
+  const finish = (result) => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    if (resolvePromise) resolvePromise(result);
+  };
 
-    const timeoutTimer = setTimeout(() => {
+  const onRemoved = (removedTabId) => {
+    if (removedTabId === tabId) {
       finish({
         ok: false,
-        status: 'NAVIGATION_TIMEOUT',
+        status: ERROR_CODES.TAB_NOT_FOUND,
+        error: 'The active tab was closed during navigation.',
+      });
+    }
+  };
+
+  const onUpdated = (updatedTabId, changeInfo, tab) => {
+    if (updatedTabId !== tabId) return;
+
+    if (changeInfo.status === 'loading') {
+      sawLoading = true;
+    }
+
+    if (changeInfo.status === 'complete') {
+      finish({
+        ok: true,
+        navigationMode: sawLoading ? 'full' : 'reload',
+        currentUrl: tab?.url || '',
+      });
+      return;
+    }
+
+    // Handle SPA route changes where status remains complete
+    if (changeInfo.url && tab?.status === 'complete' && !sawLoading) {
+      finish({
+        ok: true,
+        navigationMode: 'spa',
+        currentUrl: changeInfo.url,
+      });
+    }
+  };
+
+  const promise = new Promise((resolve) => {
+    resolvePromise = resolve;
+
+    timeoutTimer = setTimeout(() => {
+      finish({
+        ok: false,
+        status: ERROR_CODES.NAVIGATION_TIMEOUT,
         error: 'Timed out waiting for page navigation to complete.',
       });
     }, NAVIGATION_TIMEOUT_MS);
-
-    const onRemoved = (removedTabId) => {
-      if (removedTabId === tabId) {
-        finish({
-          ok: false,
-          status: 'TAB_NOT_FOUND',
-          error: 'The active tab was closed during navigation.',
-        });
-      }
-    };
-
-    const onUpdated = (updatedTabId, changeInfo, tab) => {
-      if (updatedTabId !== tabId) return;
-
-      if (changeInfo.status === 'loading') {
-        sawLoading = true;
-      }
-
-      if (changeInfo.status === 'complete') {
-        finish({
-          ok: true,
-          currentUrl: tab?.url || '',
-        });
-        return;
-      }
-
-      // Handle SPA route changes where status remains complete
-      if (changeInfo.url && tab?.status === 'complete' && !sawLoading) {
-        finish({
-          ok: true,
-          currentUrl: changeInfo.url,
-        });
-      }
-    };
 
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.tabs.onRemoved.addListener(onRemoved);
@@ -153,7 +184,7 @@ function waitForNavigationReady(tabId, actionType, previousUrl) {
         try {
           const tab = await chrome.tabs.get(tabId);
           if (tab && tab.status === 'complete' && tab.url && tab.url !== previousUrl) {
-            finish({ ok: true, currentUrl: tab.url });
+            finish({ ok: true, navigationMode: 'spa', currentUrl: tab.url });
           }
         } catch {
           // Tab may have closed; onRemoved handles it
@@ -161,6 +192,16 @@ function waitForNavigationReady(tabId, actionType, previousUrl) {
       }, SPA_SETTLE_DELAY_MS);
     }
   });
+
+  return {
+    promise,
+    cancel: () => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+      }
+    },
+  };
 }
 
 export function isNavigationActionType(type) {
@@ -173,19 +214,27 @@ export function isNavigationActionType(type) {
  * @returns {Promise<object>}
  */
 export async function executeNavigationAction(rawAction) {
+  const startedAt = performance.now();
+  const elapsed = () => Math.max(0, Math.round(performance.now() - startedAt));
   const actionId =
     typeof rawAction?.actionId === 'string' && rawAction.actionId.trim()
       ? rawAction.actionId.trim()
       : `action-${Date.now()}`;
+  const requestId =
+    typeof rawAction?.requestId === 'string' && rawAction.requestId.trim()
+      ? rawAction.requestId.trim()
+      : null;
   const actionType = rawAction?.type;
 
   if (!isNavigationActionType(actionType)) {
     return buildNavResult({
       success: false,
       actionId,
-      status: 'INVALID_ACTION',
+      requestId,
+      status: ERROR_CODES.INVALID_ACTION,
       actionType: String(actionType || ''),
-      error: `Unsupported navigation action: "${String(actionType)}".`,
+      durationMs: elapsed(),
+      errorMessage: `Unsupported navigation action: "${String(actionType)}".`,
     });
   }
 
@@ -194,9 +243,11 @@ export async function executeNavigationAction(rawAction) {
     return buildNavResult({
       success: false,
       actionId,
-      status: 'INVALID_ACTION',
+      requestId,
+      status: ERROR_CODES.INVALID_ACTION,
       actionType,
-      error: `Duplicate actionId "${actionId}" ignored.`,
+      durationMs: elapsed(),
+      errorMessage: `Duplicate actionId "${actionId}" ignored.`,
     });
   }
   recentNavActionIds.set(actionId, Date.now());
@@ -213,9 +264,14 @@ export async function executeNavigationAction(rawAction) {
       return buildNavResult({
         success: false,
         actionId,
-        status: urlCheck.status,
+        requestId,
+        status:
+          urlCheck.status === 'BLOCKED'
+            ? ERROR_CODES.ACTION_BLOCKED
+            : ERROR_CODES.INVALID_URL,
         actionType,
-        error: urlCheck.error,
+        durationMs: elapsed(),
+        errorMessage: urlCheck.error,
       });
     }
     validatedUrl = urlCheck.url;
@@ -226,89 +282,130 @@ export async function executeNavigationAction(rawAction) {
     return buildNavResult({
       success: false,
       actionId,
-      status: 'TAB_NOT_FOUND',
+      requestId,
+      status: ERROR_CODES.TAB_NOT_FOUND,
       actionType,
-      error: 'No active tab found for navigation.',
+      durationMs: elapsed(),
+      errorMessage: 'No active tab found for navigation.',
     });
   }
 
   const tabId = activeTab.id;
+  if (!acquireTabLock(tabId)) {
+    return buildNavResult({
+      success: false,
+      actionId,
+      requestId,
+      status: ERROR_CODES.EXECUTION_FAILED,
+      actionType,
+      durationMs: elapsed(),
+      errorMessage: 'Another action is already executing on this tab.',
+    });
+  }
+
   const previousUrl = activeTab.url || '';
 
-  const readyPromise = waitForNavigationReady(tabId, actionType, previousUrl);
-
   try {
-    if (actionType === 'navigate') {
-      await chrome.tabs.update(tabId, { url: validatedUrl });
-    } else if (actionType === 'back') {
-      await chrome.tabs.goBack(tabId);
-    } else if (actionType === 'forward') {
-      await chrome.tabs.goForward(tabId);
-    } else if (actionType === 'reload') {
-      await chrome.tabs.reload(tabId, {
-        bypassCache: Boolean(parameters.bypassCache),
+    const navWaiter = createNavigationWaiter(tabId, actionType, previousUrl);
+
+    try {
+      if (actionType === 'navigate') {
+        await chrome.tabs.update(tabId, { url: validatedUrl });
+      } else if (actionType === 'back') {
+        await chrome.tabs.goBack(tabId);
+      } else if (actionType === 'forward') {
+        await chrome.tabs.goForward(tabId);
+      } else if (actionType === 'reload') {
+        await chrome.tabs.reload(tabId, {
+          bypassCache: Boolean(parameters.bypassCache),
+        });
+      }
+    } catch (error) {
+      navWaiter.cancel();
+      return buildNavResult({
+        success: false,
+        actionId,
+        requestId,
+        status: ERROR_CODES.EXECUTION_FAILED,
+        actionType,
+        durationMs: elapsed(),
+        details: { previousUrl },
+        errorMessage: error?.message || `Failed to execute "${actionType}".`,
       });
     }
-  } catch (error) {
-    return buildNavResult({
-      success: false,
-      actionId,
-      status: 'FAILED',
-      actionType,
-      details: { previousUrl },
-      error: error?.message || `Failed to execute "${actionType}".`,
-    });
-  }
 
-  const navResult = await readyPromise;
-  if (!navResult.ok) {
-    return buildNavResult({
-      success: false,
-      actionId,
-      status: navResult.status,
-      actionType,
-      details: { previousUrl },
-      error: navResult.error,
-    });
-  }
-
-  let currentUrl = navResult.currentUrl || validatedUrl || '';
-  try {
-    const updatedTab = await chrome.tabs.get(tabId);
-    if (updatedTab?.url) {
-      currentUrl = updatedTab.url;
+    const navResult = await navWaiter.promise;
+    if (!navResult.ok) {
+      return buildNavResult({
+        success: false,
+        actionId,
+        requestId,
+        status: navResult.status,
+        actionType,
+        durationMs: elapsed(),
+        details: { previousUrl },
+        errorMessage: navResult.error,
+      });
     }
-  } catch {
-    return buildNavResult({
-      success: false,
-      actionId,
-      status: 'TAB_NOT_FOUND',
-      actionType,
-      details: { previousUrl },
-      error: 'Tab was closed after navigation.',
-    });
-  }
 
-  let contentScriptReady = false;
-  if (currentUrl && checkInspectableUrl(currentUrl).allowed) {
+    let currentUrl = navResult.currentUrl || validatedUrl || '';
     try {
-      await ensureContentScript(tabId);
-      contentScriptReady = true;
+      const updatedTab = await chrome.tabs.get(tabId);
+      if (updatedTab?.url) {
+        currentUrl = updatedTab.url;
+      }
     } catch {
-      contentScriptReady = false;
+      return buildNavResult({
+        success: false,
+        actionId,
+        requestId,
+        status: ERROR_CODES.TAB_NOT_FOUND,
+        actionType,
+        durationMs: elapsed(),
+        details: { previousUrl },
+        errorMessage: 'Tab was closed after navigation.',
+      });
     }
-  }
 
-  return buildNavResult({
-    success: true,
-    actionId,
-    status: 'SUCCESS',
-    actionType,
-    details: {
-      previousUrl,
-      currentUrl,
-      contentScriptReady,
-    },
-    error: null,
-  });
+    let contentScriptReady = false;
+    let recoveryAttempted = false;
+    let recoverySucceeded = false;
+
+    if (currentUrl && checkInspectableUrl(currentUrl).allowed) {
+      try {
+        await ensureContentScript(tabId);
+        contentScriptReady = true;
+      } catch {
+        // Max 1 controlled reinjection recovery attempt
+        recoveryAttempted = true;
+        try {
+          await ensureContentScript(tabId);
+          contentScriptReady = true;
+          recoverySucceeded = true;
+        } catch {
+          contentScriptReady = false;
+        }
+      }
+    }
+
+    return buildNavResult({
+      success: true,
+      actionId,
+      requestId,
+      status: 'SUCCESS',
+      actionType,
+      verified: true,
+      recoveryAttempted,
+      recoverySucceeded,
+      durationMs: elapsed(),
+      details: {
+        previousUrl,
+        currentUrl,
+        navigationMode: navResult.navigationMode || actionType,
+        contentScriptReady,
+      },
+    });
+  } finally {
+    releaseTabLock(tabId);
+  }
 }

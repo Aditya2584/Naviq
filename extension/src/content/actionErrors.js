@@ -1,0 +1,47 @@
+/**
+ * Standardized error classification for Naviq content-script actions.
+ * Kept self-contained inside content/ so Vite bundles contentScript.js without external imports.
+ */
+
+export const ERROR_CODES = {
+  INVALID_ACTION: 'INVALID_ACTION',
+  INVALID_PARAMETERS: 'INVALID_PARAMETERS',
+  INVALID_TARGET: 'INVALID_TARGET',
+  TARGET_NOT_FOUND: 'TARGET_NOT_FOUND',
+  AMBIGUOUS_TARGET: 'AMBIGUOUS_TARGET',
+  STALE_ELEMENT: 'STALE_ELEMENT',
+  ELEMENT_NOT_VISIBLE: 'ELEMENT_NOT_VISIBLE',
+  ELEMENT_DISABLED: 'ELEMENT_DISABLED',
+  ELEMENT_OBSTRUCTED: 'ELEMENT_OBSTRUCTED',
+  ACTION_BLOCKED: 'ACTION_BLOCKED',
+  APPROVAL_REQUIRED: 'APPROVAL_REQUIRED',
+  EXECUTION_FAILED: 'EXECUTION_FAILED',
+  VERIFICATION_FAILED: 'VERIFICATION_FAILED',
+  NAVIGATION_TIMEOUT: 'NAVIGATION_TIMEOUT',
+  INVALID_URL: 'INVALID_URL',
+  TAB_NOT_FOUND: 'TAB_NOT_FOUND',
+  CONTENT_SCRIPT_UNAVAILABLE: 'CONTENT_SCRIPT_UNAVAILABLE',
+  MESSAGE_TIMEOUT: 'MESSAGE_TIMEOUT',
+  MESSAGE_DELIVERY_FAILED: 'MESSAGE_DELIVERY_FAILED',
+  SCROLL_NOT_POSSIBLE: 'SCROLL_NOT_POSSIBLE',
+  UNKNOWN_ERROR: 'UNKNOWN_ERROR',
+};
+
+const RETRYABLE_ERROR_CODES = new Set([
+  ERROR_CODES.STALE_ELEMENT,
+  ERROR_CODES.ELEMENT_NOT_VISIBLE,
+  ERROR_CODES.CONTENT_SCRIPT_UNAVAILABLE,
+  ERROR_CODES.MESSAGE_TIMEOUT,
+  ERROR_CODES.MESSAGE_DELIVERY_FAILED,
+]);
+
+export function createStructuredError(code, message, actionId = null, details = {}) {
+  const normalizedCode = ERROR_CODES[code] || ERROR_CODES.UNKNOWN_ERROR;
+  return {
+    code: normalizedCode,
+    message: typeof message === 'string' && message.trim() ? message.trim() : 'Action failed.',
+    actionId,
+    retryable: RETRYABLE_ERROR_CODES.has(normalizedCode),
+    details: typeof details === 'object' && details !== null ? details : {},
+  };
+}

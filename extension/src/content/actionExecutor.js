@@ -3,6 +3,7 @@
  * Executes validated click, type, clear, and focus commands with pre/post verification.
  */
 
+import { ERROR_CODES, createStructuredError } from './actionErrors.js';
 import {
   ACTION_STATUS,
   ACTION_TYPES,
@@ -28,21 +29,61 @@ import { TARGET_STATUS, resolveTarget } from './targetResolver.js';
 function buildResult({
   success,
   actionId,
+  requestId = null,
   status,
   actionType = null,
+  verified = false,
+  recoveryAttempted = false,
+  recoverySucceeded = false,
+  durationMs = 0,
   details = null,
   data = null,
-  error = null,
+  errorCode = null,
+  errorMessage = null,
+  errorDetails = {},
 }) {
+  const error = success
+    ? null
+    : createStructuredError(
+        errorCode || status,
+        errorMessage || 'Action execution failed.',
+        actionId,
+        errorDetails
+      );
+
   return {
     success,
     actionId,
-    status,
+    requestId,
     actionType,
+    status,
+    verified,
+    recoveryAttempted,
+    recoverySucceeded,
+    durationMs,
     details: details ?? data,
     data: data ?? details,
     error,
   };
+}
+
+function attemptStaleRecovery(target) {
+  if (!target || typeof target !== 'object') return null;
+
+  // Only attempt recovery when non-ID attributes exist so we don't guess blindly
+  const fallbackTarget = { ...target };
+  delete fallbackTarget.elementId;
+
+  const hasFallbackCriteria = Object.values(fallbackTarget).some(
+    (v) => typeof v === 'string' && v.trim().length > 0
+  );
+  if (!hasFallbackCriteria) return null;
+
+  const recovered = resolveTarget(fallbackTarget);
+  if (recovered.success && recovered.data) {
+    return recovered.data;
+  }
+  return null;
 }
 
 function mapTargetStatusToActionStatus(targetStatus) {
@@ -373,13 +414,24 @@ function executeScrollAction(actionId, target, parameters) {
  * @returns {object}
  */
 export function executeAction(rawAction) {
+  const startedAt = performance.now();
+  const elapsed = () => Math.max(0, Math.round(performance.now() - startedAt));
+  const requestId =
+    typeof rawAction?.requestId === 'string' && rawAction.requestId.trim()
+      ? rawAction.requestId.trim()
+      : null;
+
   const validation = validateActionSchema(rawAction);
   if (!validation.valid) {
     return buildResult({
       success: false,
       actionId: validation.actionId || 'action-invalid',
-      status: ACTION_STATUS.INVALID_ACTION,
-      error: validation.error,
+      requestId,
+      status: validation.errorCode || ERROR_CODES.INVALID_ACTION,
+      actionType: rawAction?.type || null,
+      durationMs: elapsed(),
+      errorCode: validation.errorCode || ERROR_CODES.INVALID_ACTION,
+      errorMessage: validation.error,
     });
   }
 
@@ -389,25 +441,64 @@ export function executeAction(rawAction) {
     return buildResult({
       success: false,
       actionId,
-      status: ACTION_STATUS.INVALID_ACTION,
+      requestId,
+      status: ERROR_CODES.INVALID_ACTION,
       actionType: type,
-      error: `Duplicate actionId "${actionId}" ignored to prevent repeated execution.`,
+      durationMs: elapsed(),
+      errorCode: ERROR_CODES.INVALID_ACTION,
+      errorMessage: `Duplicate actionId "${actionId}" ignored to prevent repeated execution.`,
     });
   }
 
   if (type === ACTION_TYPES.SCROLL) {
     recordExecutedActionId(actionId);
-    return executeScrollAction(actionId, target, parameters);
+    const scrollRes = executeScrollAction(actionId, target, parameters);
+    return {
+      ...scrollRes,
+      requestId,
+      verified: Boolean(scrollRes.success && scrollRes.details?.verified),
+      recoveryAttempted: false,
+      recoverySucceeded: false,
+      durationMs: elapsed(),
+      error: scrollRes.success
+        ? null
+        : createStructuredError(
+            scrollRes.status,
+            typeof scrollRes.error === 'string'
+              ? scrollRes.error
+              : scrollRes.error?.message || 'Scroll failed.',
+            actionId
+          ),
+    };
   }
 
-  // 1. Resolve target description
-  const resolution = resolveTarget(target);
+  // 1. Resolve target description (with max-1 safe recovery if STALE_ELEMENT)
+  let recoveryAttempted = false;
+  let recoverySucceeded = false;
+  let resolution = resolveTarget(target);
+
+  if (!resolution.success && resolution.status === TARGET_STATUS.STALE_ELEMENT) {
+    recoveryAttempted = true;
+    const recoveredData = attemptStaleRecovery(target);
+    if (recoveredData) {
+      recoverySucceeded = true;
+      resolution = { success: true, status: TARGET_STATUS.FOUND, data: recoveredData };
+    }
+  }
+
   if (!resolution.success || !resolution.data) {
+    const mappedStatus = mapTargetStatusToActionStatus(resolution.status);
     return buildResult({
       success: false,
       actionId,
-      status: mapTargetStatusToActionStatus(resolution.status),
-      error: resolution.error || 'Unable to resolve target element.',
+      requestId,
+      status: mappedStatus,
+      actionType: type,
+      recoveryAttempted,
+      recoverySucceeded,
+      durationMs: elapsed(),
+      errorCode: mappedStatus,
+      errorMessage: resolution.error || 'Unable to resolve target element.',
     });
   }
 
@@ -419,8 +510,14 @@ export function executeAction(rawAction) {
     return buildResult({
       success: false,
       actionId,
-      status: ACTION_STATUS.STALE_ELEMENT,
-      error: refResult.reason || 'Target element became stale before execution.',
+      requestId,
+      status: ERROR_CODES.STALE_ELEMENT,
+      actionType: type,
+      recoveryAttempted,
+      recoverySucceeded,
+      durationMs: elapsed(),
+      errorCode: ERROR_CODES.STALE_ELEMENT,
+      errorMessage: refResult.reason || 'Target element became stale before execution.',
     });
   }
 
@@ -429,8 +526,14 @@ export function executeAction(rawAction) {
     return buildResult({
       success: false,
       actionId,
-      status: ACTION_STATUS.STALE_ELEMENT,
-      error: 'Target element is no longer visible in the DOM.',
+      requestId,
+      status: ERROR_CODES.ELEMENT_NOT_VISIBLE,
+      actionType: type,
+      recoveryAttempted,
+      recoverySucceeded,
+      durationMs: elapsed(),
+      errorCode: ERROR_CODES.ELEMENT_NOT_VISIBLE,
+      errorMessage: 'Target element is not visible in the DOM.',
     });
   }
 
@@ -438,8 +541,14 @@ export function executeAction(rawAction) {
     return buildResult({
       success: false,
       actionId,
-      status: ACTION_STATUS.FAILED,
-      error: 'Target element is disabled.',
+      requestId,
+      status: ERROR_CODES.ELEMENT_DISABLED,
+      actionType: type,
+      recoveryAttempted,
+      recoverySucceeded,
+      durationMs: elapsed(),
+      errorCode: ERROR_CODES.ELEMENT_DISABLED,
+      errorMessage: 'Target element is disabled.',
     });
   }
 
@@ -449,19 +558,34 @@ export function executeAction(rawAction) {
     return buildResult({
       success: false,
       actionId,
+      requestId,
       status: safety.status,
-      error: safety.reason,
+      actionType: type,
+      recoveryAttempted,
+      recoverySucceeded,
+      durationMs: elapsed(),
+      errorCode: safety.status,
+      errorMessage: safety.reason,
     });
   }
 
   if (type === ACTION_TYPES.TYPE || type === ACTION_TYPES.CLEAR) {
     const editCheck = checkElementEditability(domElement);
     if (!editCheck.editable) {
+      const code = editCheck.blocked
+        ? ERROR_CODES.ACTION_BLOCKED
+        : ERROR_CODES.EXECUTION_FAILED;
       return buildResult({
         success: false,
         actionId,
-        status: editCheck.blocked ? ACTION_STATUS.BLOCKED : ACTION_STATUS.FAILED,
-        error: editCheck.reason,
+        requestId,
+        status: code,
+        actionType: type,
+        recoveryAttempted,
+        recoverySucceeded,
+        durationMs: elapsed(),
+        errorCode: code,
+        errorMessage: editCheck.reason,
       });
     }
 
@@ -474,8 +598,14 @@ export function executeAction(rawAction) {
         return buildResult({
           success: false,
           actionId,
-          status: ACTION_STATUS.INVALID_ACTION,
-          error: 'Number input requires a valid numeric value.',
+          requestId,
+          status: ERROR_CODES.INVALID_PARAMETERS,
+          actionType: type,
+          recoveryAttempted,
+          recoverySucceeded,
+          durationMs: elapsed(),
+          errorCode: ERROR_CODES.INVALID_PARAMETERS,
+          errorMessage: 'Number input requires a valid numeric value.',
         });
       }
     }
@@ -497,9 +627,14 @@ export function executeAction(rawAction) {
     return buildResult({
       success: false,
       actionId,
-      status: ACTION_STATUS.FAILED,
+      requestId,
+      status: ERROR_CODES.ELEMENT_OBSTRUCTED,
       actionType: type,
-      error: 'Target element is obscured by another element on the page.',
+      recoveryAttempted,
+      recoverySucceeded,
+      durationMs: elapsed(),
+      errorCode: ERROR_CODES.ELEMENT_OBSTRUCTED,
+      errorMessage: 'Target element is obscured by another element on the page.',
     });
   }
 
@@ -527,8 +662,15 @@ export function executeAction(rawAction) {
       return buildResult({
         success: verification.verified,
         actionId,
-        status: verification.verified ? ACTION_STATUS.SUCCESS : ACTION_STATUS.FAILED,
+        requestId,
+        status: verification.verified
+          ? ACTION_STATUS.SUCCESS
+          : ERROR_CODES.VERIFICATION_FAILED,
         actionType: type,
+        verified: verification.verified,
+        recoveryAttempted,
+        recoverySucceeded,
+        durationMs: elapsed(),
         details: {
           targetElementId,
           previousPosition,
@@ -536,7 +678,8 @@ export function executeAction(rawAction) {
           verified: verification.verified,
           observation: verification.observation,
         },
-        error: verification.verified ? null : verification.observation,
+        errorCode: verification.verified ? null : ERROR_CODES.VERIFICATION_FAILED,
+        errorMessage: verification.verified ? null : verification.observation,
       });
     } else if (type === ACTION_TYPES.FOCUS) {
       domElement.focus({ preventScroll: true });
@@ -555,8 +698,14 @@ export function executeAction(rawAction) {
       return buildResult({
         success: false,
         actionId,
-        status: ACTION_STATUS.INVALID_ACTION,
-        error: `Unsupported action type: "${type}".`,
+        requestId,
+        status: ERROR_CODES.INVALID_ACTION,
+        actionType: type,
+        recoveryAttempted,
+        recoverySucceeded,
+        durationMs: elapsed(),
+        errorCode: ERROR_CODES.INVALID_ACTION,
+        errorMessage: `Unsupported action type: "${type}".`,
       });
     }
 
@@ -564,35 +713,53 @@ export function executeAction(rawAction) {
       return buildResult({
         success: false,
         actionId,
-        status: ACTION_STATUS.FAILED,
-        data: {
+        requestId,
+        status: ERROR_CODES.VERIFICATION_FAILED,
+        actionType: type,
+        verified: false,
+        recoveryAttempted,
+        recoverySucceeded,
+        durationMs: elapsed(),
+        details: {
           actionType: type,
           targetElementId,
           verified: false,
           observation: verification.observation,
         },
-        error: verification.observation || 'Action verification failed.',
+        errorCode: ERROR_CODES.VERIFICATION_FAILED,
+        errorMessage: verification.observation || 'Action verification failed.',
       });
     }
 
     return buildResult({
       success: true,
       actionId,
+      requestId,
       status: ACTION_STATUS.SUCCESS,
-      data: {
+      actionType: type,
+      verified: true,
+      recoveryAttempted,
+      recoverySucceeded,
+      durationMs: elapsed(),
+      details: {
         actionType: type,
         targetElementId,
         verified: true,
         observation: verification.observation,
       },
-      error: null,
     });
   } catch (error) {
     return buildResult({
       success: false,
       actionId,
-      status: ACTION_STATUS.FAILED,
-      error: error?.message || 'Action execution failed.',
+      requestId,
+      status: ERROR_CODES.EXECUTION_FAILED,
+      actionType: type,
+      recoveryAttempted,
+      recoverySucceeded,
+      durationMs: elapsed(),
+      errorCode: ERROR_CODES.EXECUTION_FAILED,
+      errorMessage: error?.message || 'Action execution failed.',
     });
   }
 }

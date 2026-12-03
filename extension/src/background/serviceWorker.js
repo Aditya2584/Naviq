@@ -9,9 +9,11 @@ import {
   createErrorResponse,
   createSuccessResponse,
 } from '../shared/messages.js';
+import { ERROR_CODES, createStructuredError } from '../shared/actionErrors.js';
 import {
   detectInteractiveElementsOnActiveTab,
   executeActionOnActiveTab,
+  getActiveTabInfo,
   inspectActiveTab,
   openTab,
   resolveTargetOnActiveTab,
@@ -85,6 +87,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           console.error('[Naviq][SW] Error handling OPEN_BROWSER_TAB:', error);
           sendResponse(
             createErrorResponse(error?.message || 'Failed to open browser tab.')
+          );
+        });
+
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.GET_ACTIVE_TAB_INFO) {
+      getActiveTabInfo()
+        .then((tabInfo) => {
+          sendResponse(createSuccessResponse(tabInfo));
+        })
+        .catch((error) => {
+          console.error('[Naviq][SW] Error handling GET_ACTIVE_TAB_INFO:', error);
+          sendResponse(
+            createErrorResponse(error?.message || 'Failed to read active tab info.')
           );
         });
 
@@ -167,14 +184,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         })
         .catch((error) => {
           console.error('[Naviq][SW] Error handling EXECUTE_ACTION:', error);
+          const actionId = action?.actionId || 'action-error';
           sendResponse({
             success: false,
-            actionId: action?.actionId || 'action-error',
+            actionId,
+            requestId: action?.requestId || null,
             actionType: action?.type || null,
-            status: 'FAILED',
+            status: ERROR_CODES.EXECUTION_FAILED,
+            verified: false,
+            recoveryAttempted: false,
+            recoverySucceeded: false,
+            durationMs: 0,
             details: null,
             data: null,
-            error: error?.message || 'Failed to execute browser action.',
+            error: createStructuredError(
+              ERROR_CODES.EXECUTION_FAILED,
+              error?.message || 'Failed to execute browser action.',
+              actionId
+            ),
           });
         });
 

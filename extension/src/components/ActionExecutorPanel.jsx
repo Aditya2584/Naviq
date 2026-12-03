@@ -3,17 +3,28 @@ import { useEffect, useState } from 'react';
 const RESULT_BADGES = {
   SUCCESS: 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300',
   APPROVAL_REQUIRED: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
+  ACTION_BLOCKED: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
   BLOCKED: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+  EXECUTION_FAILED: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+  VERIFICATION_FAILED: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
   FAILED: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
   STALE_ELEMENT: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+  ELEMENT_NOT_VISIBLE: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+  ELEMENT_DISABLED: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+  ELEMENT_OBSTRUCTED: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
   TARGET_NOT_FOUND: 'bg-zinc-800 border-zinc-700 text-zinc-300',
   AMBIGUOUS_TARGET: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
   INVALID_ACTION: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+  INVALID_PARAMETERS: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+  INVALID_TARGET: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
   INVALID_URL: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
   NAVIGATION_TIMEOUT: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
   TAB_NOT_FOUND: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
   CONTENT_SCRIPT_UNAVAILABLE: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
+  MESSAGE_TIMEOUT: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
+  MESSAGE_DELIVERY_FAILED: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
   SCROLL_NOT_POSSIBLE: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
+  UNKNOWN_ERROR: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
 };
 
 export default function ActionExecutorPanel({
@@ -22,6 +33,7 @@ export default function ActionExecutorPanel({
   onScanElements,
   onExecute,
   result,
+  history = [],
 }) {
   const [open, setOpen] = useState(false);
   const [selectedElementId, setSelectedElementId] = useState('');
@@ -284,6 +296,32 @@ export default function ActionExecutorPanel({
 
               {details && (
                 <div className="text-zinc-300 space-y-0.5 text-[10px]">
+                  <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-zinc-400">
+                    <span>
+                      Verified:{' '}
+                      <strong className="text-zinc-200">
+                        {result.verified ?? details.verified ? 'Yes' : 'No'}
+                      </strong>
+                    </span>
+                    <span>
+                      Recovery:{' '}
+                      <strong className="text-zinc-200">
+                        {result.recoveryAttempted
+                          ? result.recoverySucceeded
+                            ? 'Yes (succeeded)'
+                            : 'Yes (failed)'
+                          : 'No'}
+                      </strong>
+                    </span>
+                    {typeof result.durationMs === 'number' && (
+                      <span>
+                        Duration:{' '}
+                        <strong className="text-zinc-200 tabular-nums">
+                          {result.durationMs}ms
+                        </strong>
+                      </span>
+                    )}
+                  </div>
                   {details.targetElementId && (
                     <div>
                       Target:{' '}
@@ -310,6 +348,7 @@ export default function ActionExecutorPanel({
                         <div className="text-zinc-400">
                           Content script ready:{' '}
                           {details.contentScriptReady ? 'Yes' : 'No'}
+                          {details.navigationMode ? ` (${details.navigationMode})` : ''}
                         </div>
                       )}
                     </div>
@@ -321,8 +360,54 @@ export default function ActionExecutorPanel({
               )}
 
               {result.error && (
-                <p className="text-[11px] text-rose-300">{result.error}</p>
+                <div className="text-[11px] text-rose-300 space-y-0.5">
+                  {typeof result.error === 'object' && result.error.code && (
+                    <div className="font-mono text-[10px] text-rose-400">
+                      Error code: {result.error.code}
+                      {result.error.retryable ? ' (retryable)' : ''}
+                    </div>
+                  )}
+                  <p>
+                    {typeof result.error === 'string'
+                      ? result.error
+                      : result.error.message || 'Action failed.'}
+                  </p>
+                </div>
               )}
+            </div>
+          )}
+
+          {history.length > 0 && (
+            <div className="pt-2 border-t border-zinc-800/70 space-y-1.5">
+              <span className="block text-[10px] font-medium text-zinc-400 uppercase tracking-wider">
+                Session Action History ({history.length})
+              </span>
+              <ul className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                {history.map((item) => (
+                  <li
+                    key={item.actionId}
+                    className="flex items-center justify-between gap-2 rounded bg-zinc-950/70 border border-zinc-800/80 px-2 py-1 text-[10px]"
+                  >
+                    <span className="truncate text-zinc-300 font-mono">
+                      {item.actionType} · {item.actionId}
+                    </span>
+                    <span className="shrink-0 flex items-center gap-1.5">
+                      {typeof item.durationMs === 'number' && (
+                        <span className="text-zinc-500 tabular-nums">
+                          {item.durationMs}ms
+                        </span>
+                      )}
+                      <span
+                        className={`rounded border px-1 py-0.5 text-[9px] font-medium ${
+                          RESULT_BADGES[item.status] || RESULT_BADGES.EXECUTION_FAILED
+                        }`}
+                      >
+                        {item.status}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </div>

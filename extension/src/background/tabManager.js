@@ -5,9 +5,21 @@
  */
 
 import { CONTENT_MESSAGE_TYPES } from '../shared/messages.js';
+import { ERROR_CODES, createStructuredError } from '../shared/actionErrors.js';
 
 const CONTENT_SCRIPT_FILE = 'content/contentScript.js';
 const TAB_MESSAGE_TIMEOUT_MS = 8000;
+const activeTabLocks = new Set();
+
+export function acquireTabLock(tabId) {
+  if (activeTabLocks.has(tabId)) return false;
+  activeTabLocks.add(tabId);
+  return true;
+}
+
+export function releaseTabLock(tabId) {
+  activeTabLocks.delete(tabId);
+}
 
 const RESTRICTED_PROTOCOLS = new Set([
   'chrome:',
@@ -99,7 +111,9 @@ function sendMessageToTab(tabId, message, timeoutMs = TAB_MESSAGE_TIMEOUT_MS) {
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        reject(new Error('Timed out waiting for the page to respond.'));
+        const err = new Error('Timed out waiting for the page to respond.');
+        err.code = ERROR_CODES.MESSAGE_TIMEOUT;
+        reject(err);
       }
     }, timeoutMs);
 
@@ -110,7 +124,12 @@ function sendMessageToTab(tabId, message, timeoutMs = TAB_MESSAGE_TIMEOUT_MS) {
         clearTimeout(timer);
 
         if (chrome.runtime.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
+          const msg = chrome.runtime.lastError.message || 'Message delivery failed.';
+          const err = new Error(msg);
+          err.code = /receiving end does not exist/i.test(msg)
+            ? ERROR_CODES.CONTENT_SCRIPT_UNAVAILABLE
+            : ERROR_CODES.MESSAGE_DELIVERY_FAILED;
+          reject(err);
           return;
         }
 
@@ -120,7 +139,9 @@ function sendMessageToTab(tabId, message, timeoutMs = TAB_MESSAGE_TIMEOUT_MS) {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        reject(error);
+        const err = new Error(error?.message || 'Message delivery failed.');
+        err.code = ERROR_CODES.MESSAGE_DELIVERY_FAILED;
+        reject(err);
       }
     }
   });
@@ -256,6 +277,24 @@ export async function openTab(rawUrl, options = {}) {
   return inFlightCreation;
 }
 
+export async function getActiveTabInfo() {
+  if (typeof chrome === 'undefined' || !chrome.tabs?.query) {
+    throw new Error('Chrome tabs API is unavailable.');
+  }
+  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!activeTab) {
+    throw new Error('No active browser tab found.');
+  }
+  const url = activeTab.url || '';
+  const inspectCheck = checkInspectableUrl(url);
+  return {
+    tabId: activeTab.id,
+    title: activeTab.title || '',
+    url,
+    inspectable: inspectCheck.allowed,
+  };
+}
+
 export function inspectActiveTab(limits) {
   return runContentScriptAction(CONTENT_MESSAGE_TYPES.INSPECT_DOM, { limits });
 }
@@ -272,10 +311,168 @@ export function resolveTargetOnActiveTab(target, options) {
   );
 }
 
-export function executeActionOnActiveTab(action) {
-  return runContentScriptAction(
-    CONTENT_MESSAGE_TYPES.EXECUTE_ACTION,
-    { action },
-    { passThrough: true }
-  );
+export async function executeActionOnActiveTab(action) {
+  const startedAt = performance.now();
+  const actionId = action?.actionId || `action-${Date.now()}`;
+  const requestId = action?.requestId || null;
+
+  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!activeTab || typeof activeTab.id !== 'number' || activeTab.id < 0) {
+    return {
+      success: false,
+      actionId,
+      requestId,
+      actionType: action?.type || null,
+      status: ERROR_CODES.TAB_NOT_FOUND,
+      verified: false,
+      recoveryAttempted: false,
+      recoverySucceeded: false,
+      durationMs: Math.round(performance.now() - startedAt),
+      details: null,
+      data: null,
+      error: createStructuredError(
+        ERROR_CODES.TAB_NOT_FOUND,
+        'No active tab found.',
+        actionId
+      ),
+    };
+  }
+
+  const tabId = activeTab.id;
+  if (!acquireTabLock(tabId)) {
+    return {
+      success: false,
+      actionId,
+      requestId,
+      actionType: action?.type || null,
+      status: ERROR_CODES.EXECUTION_FAILED,
+      verified: false,
+      recoveryAttempted: false,
+      recoverySucceeded: false,
+      durationMs: Math.round(performance.now() - startedAt),
+      details: null,
+      data: null,
+      error: createStructuredError(
+        ERROR_CODES.EXECUTION_FAILED,
+        'Another action is already executing on this tab.',
+        actionId
+      ),
+    };
+  }
+
+  let recoveryAttempted = false;
+  let recoverySucceeded = false;
+
+  try {
+    const urlCheck = checkInspectableUrl(activeTab.url);
+    if (!urlCheck.allowed) {
+      return {
+        success: false,
+        actionId,
+        requestId,
+        actionType: action?.type || null,
+        status: ERROR_CODES.ACTION_BLOCKED,
+        verified: false,
+        recoveryAttempted: false,
+        recoverySucceeded: false,
+        durationMs: Math.round(performance.now() - startedAt),
+        details: null,
+        data: null,
+        error: createStructuredError(
+          ERROR_CODES.ACTION_BLOCKED,
+          urlCheck.reason,
+          actionId
+        ),
+      };
+    }
+
+    try {
+      await ensureContentScript(tabId);
+    } catch (error) {
+      return {
+        success: false,
+        actionId,
+        requestId,
+        actionType: action?.type || null,
+        status: ERROR_CODES.CONTENT_SCRIPT_UNAVAILABLE,
+        verified: false,
+        recoveryAttempted: false,
+        recoverySucceeded: false,
+        durationMs: Math.round(performance.now() - startedAt),
+        details: null,
+        data: null,
+        error: createStructuredError(
+          ERROR_CODES.CONTENT_SCRIPT_UNAVAILABLE,
+          error?.message || 'Unable to inject content script into this page.',
+          actionId
+        ),
+      };
+    }
+
+    try {
+      return await sendMessageToTab(tabId, {
+        type: CONTENT_MESSAGE_TYPES.EXECUTE_ACTION,
+        payload: { action },
+      });
+    } catch (error) {
+      // Safe max-1 retry ONLY if the content script was unavailable before delivery
+      if (error?.code === ERROR_CODES.CONTENT_SCRIPT_UNAVAILABLE) {
+        recoveryAttempted = true;
+        try {
+          await ensureContentScript(tabId);
+          const retryResult = await sendMessageToTab(tabId, {
+            type: CONTENT_MESSAGE_TYPES.EXECUTE_ACTION,
+            payload: { action },
+          });
+          recoverySucceeded = true;
+          return {
+            ...retryResult,
+            recoveryAttempted: true,
+            recoverySucceeded: Boolean(retryResult?.success),
+          };
+        } catch (retryError) {
+          return {
+            success: false,
+            actionId,
+            requestId,
+            actionType: action?.type || null,
+            status: retryError?.code || ERROR_CODES.CONTENT_SCRIPT_UNAVAILABLE,
+            verified: false,
+            recoveryAttempted: true,
+            recoverySucceeded: false,
+            durationMs: Math.round(performance.now() - startedAt),
+            details: null,
+            data: null,
+            error: createStructuredError(
+              retryError?.code || ERROR_CODES.CONTENT_SCRIPT_UNAVAILABLE,
+              retryError?.message || 'Content script unavailable after retry.',
+              actionId
+            ),
+          };
+        }
+      }
+
+      const code = error?.code || ERROR_CODES.MESSAGE_DELIVERY_FAILED;
+      return {
+        success: false,
+        actionId,
+        requestId,
+        actionType: action?.type || null,
+        status: code,
+        verified: false,
+        recoveryAttempted,
+        recoverySucceeded,
+        durationMs: Math.round(performance.now() - startedAt),
+        details: null,
+        data: null,
+        error: createStructuredError(
+          code,
+          error?.message || 'Message delivery failed.',
+          actionId
+        ),
+      };
+    }
+  } finally {
+    releaseTabLock(tabId);
+  }
 }

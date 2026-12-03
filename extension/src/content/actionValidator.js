@@ -2,6 +2,8 @@
  * Action schema validation, duplicate-execution guard, and safety policy checks.
  */
 
+import { ERROR_CODES } from './actionErrors.js';
+
 export const ACTION_TYPES = {
   CLICK: 'click',
   TYPE: 'type',
@@ -17,18 +19,7 @@ export const ACTION_TYPES = {
 
 export const ACTION_STATUS = {
   SUCCESS: 'SUCCESS',
-  FAILED: 'FAILED',
-  BLOCKED: 'BLOCKED',
-  APPROVAL_REQUIRED: 'APPROVAL_REQUIRED',
-  STALE_ELEMENT: 'STALE_ELEMENT',
-  TARGET_NOT_FOUND: 'TARGET_NOT_FOUND',
-  AMBIGUOUS_TARGET: 'AMBIGUOUS_TARGET',
-  INVALID_ACTION: 'INVALID_ACTION',
-  INVALID_URL: 'INVALID_URL',
-  NAVIGATION_TIMEOUT: 'NAVIGATION_TIMEOUT',
-  TAB_NOT_FOUND: 'TAB_NOT_FOUND',
-  CONTENT_SCRIPT_UNAVAILABLE: 'CONTENT_SCRIPT_UNAVAILABLE',
-  SCROLL_NOT_POSSIBLE: 'SCROLL_NOT_POSSIBLE',
+  ...ERROR_CODES,
 };
 
 const SUPPORTED_ACTION_TYPES = new Set(Object.values(ACTION_TYPES));
@@ -89,13 +80,25 @@ export function recordExecutedActionId(actionId) {
  * @returns {{ valid: boolean, action?: object, error?: string }}
  */
 export function validateActionSchema(rawAction) {
-  if (typeof rawAction !== 'object' || rawAction === null || Array.isArray(rawAction)) {
-    return { valid: false, error: 'Action must be a plain object.' };
+  if (
+    typeof rawAction !== 'object' ||
+    rawAction === null ||
+    Array.isArray(rawAction)
+  ) {
+    return {
+      valid: false,
+      errorCode: ERROR_CODES.INVALID_ACTION,
+      error: 'Action must be a plain object.',
+    };
   }
 
   for (const key of Object.keys(rawAction)) {
     if (FORBIDDEN_KEYS.has(key.toLowerCase())) {
-      return { valid: false, error: `Forbidden action property: "${key}".` };
+      return {
+        valid: false,
+        errorCode: ERROR_CODES.ACTION_BLOCKED,
+        error: `Forbidden action property: "${key}".`,
+      };
     }
   }
 
@@ -108,6 +111,7 @@ export function validateActionSchema(rawAction) {
     return {
       valid: false,
       actionId,
+      errorCode: ERROR_CODES.INVALID_ACTION,
       error: `Unsupported action type: "${String(rawAction.type)}".`,
     };
   }
@@ -118,6 +122,7 @@ export function validateActionSchema(rawAction) {
     return {
       valid: false,
       actionId,
+      errorCode: ERROR_CODES.INVALID_TARGET,
       error: 'Action target must be a valid target description object.',
     };
   }
@@ -129,6 +134,7 @@ export function validateActionSchema(rawAction) {
     return {
       valid: false,
       actionId,
+      errorCode: ERROR_CODES.INVALID_TARGET,
       error: 'Action target must be a plain object or null.',
     };
   }
@@ -142,6 +148,7 @@ export function validateActionSchema(rawAction) {
     return {
       valid: false,
       actionId,
+      errorCode: ERROR_CODES.INVALID_PARAMETERS,
       error: 'Action parameters must be a plain object.',
     };
   }
@@ -155,6 +162,7 @@ export function validateActionSchema(rawAction) {
       return {
         valid: false,
         actionId,
+        errorCode: ERROR_CODES.INVALID_PARAMETERS,
         error: 'Scroll action requires parameters.direction ("up", "down", "top", or "bottom").',
       };
     }
@@ -171,6 +179,7 @@ export function validateActionSchema(rawAction) {
         return {
           valid: false,
           actionId,
+          errorCode: ERROR_CODES.INVALID_PARAMETERS,
           error: `Scroll amount must be a number between ${SCROLL_MIN_AMOUNT} and ${SCROLL_MAX_AMOUNT}.`,
         };
       }
@@ -183,6 +192,7 @@ export function validateActionSchema(rawAction) {
       return {
         valid: false,
         actionId,
+        errorCode: ERROR_CODES.INVALID_PARAMETERS,
         error: 'scrollIntoView parameters.block must be "start", "center", "end", or "nearest".',
       };
     }
@@ -193,6 +203,7 @@ export function validateActionSchema(rawAction) {
       return {
         valid: false,
         actionId,
+        errorCode: ERROR_CODES.INVALID_PARAMETERS,
         error: 'Typing action requires a string "parameters.text".',
       };
     }
@@ -200,6 +211,7 @@ export function validateActionSchema(rawAction) {
       return {
         valid: false,
         actionId,
+        errorCode: ERROR_CODES.INVALID_PARAMETERS,
         error: 'Typing text exceeds the maximum allowed length (2000 characters).',
       };
     }
@@ -223,7 +235,7 @@ export function validateActionSchema(rawAction) {
  * @returns {{ editable: boolean, blocked?: boolean, reason?: string }}
  */
 export function checkElementEditability(el) {
-  if (!el || el.nodeType !== Node.ELEMENT_NODE) {
+  if (!el || el.nodeType !== 1) {
     return { editable: false, reason: 'Target element is invalid.' };
   }
 
@@ -281,7 +293,7 @@ export function checkActionSafety(actionType, el, metadata = {}) {
     if (/^javascript:/i.test(href)) {
       return {
         allowed: false,
-        status: ACTION_STATUS.BLOCKED,
+        status: ERROR_CODES.ACTION_BLOCKED,
         reason: 'Clicking javascript: links is blocked for security.',
       };
     }

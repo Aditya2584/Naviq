@@ -75,6 +75,10 @@ export function openBrowserTab(task, url = DEFAULT_TARGET_URL) {
   return sendMessageToBackground(MESSAGE_TYPES.OPEN_BROWSER_TAB, { url, task });
 }
 
+export function fetchActiveTabInfo() {
+  return sendMessageToBackground(MESSAGE_TYPES.GET_ACTIVE_TAB_INFO, {});
+}
+
 export function inspectCurrentPage(limits) {
   return sendMessageToBackground(MESSAGE_TYPES.INSPECT_ACTIVE_TAB, { limits });
 }
@@ -93,5 +97,14 @@ export function resolveTargetElement(target, options) {
 }
 
 export function executeBrowserAction(action) {
-  return sendMessageToBackground(MESSAGE_TYPES.EXECUTE_ACTION, { action }, 20000);
+  const requestId =
+    action?.requestId ||
+    (typeof crypto !== 'undefined' && crypto.randomUUID
+      ? `req-${crypto.randomUUID()}`
+      : `req-${Date.now()}`);
+  return sendMessageToBackground(
+    MESSAGE_TYPES.EXECUTE_ACTION,
+    { action: { ...action, requestId } },
+    20000
+  );
 }
