@@ -62,6 +62,10 @@ export const MISSING_INFO_SOURCES = [
   'OPTIONAL_PREFERENCE',
 ];
 
+export const CONSTRAINT_POLARITIES = ['INCLUDE', 'EXCLUDE'];
+export const REQUIREMENT_LEVELS = ['MANDATORY', 'PREFERRED'];
+export const CONSTRAINT_COMBINATORS = ['AND', 'OR'];
+
 function emptyStringToNull(val) {
   return typeof val === 'string' && val.trim() === '' ? null : val;
 }
@@ -100,6 +104,19 @@ export const intentConstraintSchema = z
     numericValue: z.number().nullable().optional(),
     unit: optionalNullableString(40),
     originalText: optionalNullableString(200),
+    polarity: z.preprocess(
+      emptyStringToNull,
+      z.enum(CONSTRAINT_POLARITIES).nullable().optional()
+    ),
+    requirementLevel: z.preprocess(
+      emptyStringToNull,
+      z.enum(REQUIREMENT_LEVELS).nullable().optional()
+    ),
+    combinator: z.preprocess(
+      emptyStringToNull,
+      z.enum(CONSTRAINT_COMBINATORS).nullable().optional()
+    ),
+    condition: optionalNullableString(200),
   })
   .strict();
 

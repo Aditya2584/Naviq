@@ -10,15 +10,107 @@ function normalizeKey(value) {
     .replace(/[^a-z0-9]/g, '');
 }
 
+const CANONICAL_FIELD_ALIASES = {
+  departure: 'origin',
+  departurecity: 'origin',
+  departurelocation: 'origin',
+  from: 'origin',
+  arrival: 'destination',
+  arrivalcity: 'destination',
+  to: 'destination',
+  traveldate: 'date',
+  departuredate: 'date',
+  budget: 'maxprice',
+  price: 'maxprice',
+  item: 'product',
+};
+
+function canonicalizeKey(value) {
+  const norm = normalizeKey(value);
+  return CANONICAL_FIELD_ALIASES[norm] || norm;
+}
+
+const SINGLE_VALUED_CONSTRAINT_TYPES = new Set([
+  'maxprice',
+  'minprice',
+  'budget',
+  'date',
+  'departuredate',
+  'returndate',
+  'timeframe',
+  'location',
+  'origin',
+  'destination',
+  'sortby',
+  'limit',
+  'quantity',
+]);
+
 function getKnownFieldKeys(intent) {
   const keys = new Set();
   for (const entity of intent.entities || []) {
-    keys.add(normalizeKey(entity.name));
+    keys.add(canonicalizeKey(entity.name));
   }
   for (const constraint of intent.constraints || []) {
-    keys.add(normalizeKey(constraint.type));
+    keys.add(canonicalizeKey(constraint.type));
   }
   return keys;
+}
+
+export function detectConstraintContradictions(constraints = []) {
+  const contradictions = [];
+  const byNumericBound = new Map();
+  const byValuePolarity = new Map();
+
+  for (const c of constraints) {
+    const typeKey = normalizeKey(c.type);
+    const valueKey = normalizeKey(c.value);
+
+    // Check INCLUDE vs EXCLUDE conflict on same value
+    if (valueKey) {
+      const pol = c.polarity === 'EXCLUDE' ? 'EXCLUDE' : 'INCLUDE';
+      const existingPol = byValuePolarity.get(valueKey);
+      if (existingPol && existingPol !== pol) {
+        contradictions.push({
+          description: `Conflicting requirement for "${c.value}" (both included and excluded).`,
+          interpretations: [`Include ${c.value}`, `Exclude ${c.value}`],
+          reason: 'A requirement cannot be both included and excluded simultaneously.',
+        });
+      } else {
+        byValuePolarity.set(valueKey, pol);
+      }
+    }
+
+    // Check min_X > max_X numeric contradiction
+    if (typeof c.numericValue === 'number' && Number.isFinite(c.numericValue)) {
+      if (typeKey.startsWith('min')) {
+        const base = typeKey.slice(3) || 'value';
+        const entry = byNumericBound.get(base) || {};
+        entry.min = c;
+        byNumericBound.set(base, entry);
+      } else if (typeKey.startsWith('max')) {
+        const base = typeKey.slice(3) || 'value';
+        const entry = byNumericBound.get(base) || {};
+        entry.max = c;
+        byNumericBound.set(base, entry);
+      }
+    }
+  }
+
+  for (const [base, { min, max }] of byNumericBound.entries()) {
+    if (min && max && min.numericValue > max.numericValue) {
+      contradictions.push({
+        description: `Minimum ${base} (${min.value}) exceeds maximum ${base} (${max.value}).`,
+        interpretations: [
+          `Use minimum ${min.value}`,
+          `Use maximum ${max.value}`,
+        ],
+        reason: 'Minimum bound cannot be greater than maximum bound.',
+      });
+    }
+  }
+
+  return contradictions;
 }
 
 function buildClarificationQuestions(blockingMissing, ambiguities) {
@@ -48,13 +140,23 @@ export function evaluateIntentClarification(intentDraft) {
 
   // Filter out missingInformation items that are already satisfied by entities/constraints
   const filteredMissing = (intentDraft.missingInformation || []).filter(
-    (item) => !knownKeys.has(normalizeKey(item.field))
+    (item) => !knownKeys.has(canonicalizeKey(item.field))
   );
 
   const blockingMissing = filteredMissing.filter(
     (item) => item.blocksPlanning && item.source !== 'DISCOVERABLE_FROM_SITE'
   );
-  const ambiguities = intentDraft.ambiguities || [];
+
+  const detectedContradictions = detectConstraintContradictions(
+    intentDraft.constraints || []
+  );
+  const existingDescriptions = new Set(
+    (intentDraft.ambiguities || []).map((a) => a.description)
+  );
+  const ambiguities = [
+    ...(intentDraft.ambiguities || []),
+    ...detectedContradictions.filter((c) => !existingDescriptions.has(c.description)),
+  ].slice(0, 10);
 
   let status = 'READY';
   let clarificationQuestions = [];
@@ -81,6 +183,7 @@ export function evaluateIntentClarification(intentDraft) {
   return {
     ...intentDraft,
     missingInformation: filteredMissing,
+    ambiguities,
     status,
     clarificationQuestions,
   };
@@ -99,35 +202,43 @@ export function mergeClarificationSafely(
   modelOutput,
   clarificationResponse
 ) {
-  // Merge entities: keep existing entities if model omitted them, override only if same name updated cleanly
+  // Merge entities: keep existing entities if model omitted them, override only if same canonical name updated cleanly
   const entityMap = new Map();
   for (const entity of previousIntent.entities || []) {
-    entityMap.set(normalizeKey(entity.name), entity);
+    entityMap.set(canonicalizeKey(entity.name), entity);
   }
 
   const hasNewAmbiguity = (modelOutput.ambiguities || []).length > 0;
   if (!hasNewAmbiguity) {
     for (const entity of modelOutput.entities || []) {
-      entityMap.set(normalizeKey(entity.name), entity);
+      entityMap.set(canonicalizeKey(entity.name), entity);
     }
   } else {
     // When clarification itself is ambiguous, only add brand new non-conflicting entities
     for (const entity of modelOutput.entities || []) {
-      const key = normalizeKey(entity.name);
+      const key = canonicalizeKey(entity.name);
       if (!entityMap.has(key)) {
         entityMap.set(key, entity);
       }
     }
   }
 
-  // Merge explicit constraints: never silently overwrite previous constraints if ambiguous
+  // Merge explicit constraints: update single-valued constraint types cleanly, accumulate multi-valued ones
   const constraintMap = new Map();
   for (const c of previousIntent.constraints || []) {
-    constraintMap.set(`${normalizeKey(c.type)}:${normalizeKey(c.value)}`, c);
+    const canonType = canonicalizeKey(c.type);
+    const mapKey = SINGLE_VALUED_CONSTRAINT_TYPES.has(canonType)
+      ? canonType
+      : `${canonType}:${normalizeKey(c.value)}`;
+    constraintMap.set(mapKey, c);
   }
   if (!hasNewAmbiguity) {
     for (const c of modelOutput.constraints || []) {
-      constraintMap.set(`${normalizeKey(c.type)}:${normalizeKey(c.value)}`, c);
+      const canonType = canonicalizeKey(c.type);
+      const mapKey = SINGLE_VALUED_CONSTRAINT_TYPES.has(canonType)
+        ? canonType
+        : `${canonType}:${normalizeKey(c.value)}`;
+      constraintMap.set(mapKey, c);
     }
   }
 

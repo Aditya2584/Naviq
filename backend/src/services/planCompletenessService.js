@@ -1,3 +1,5 @@
+import { detectConstraintContradictions } from './clarificationEngine.js';
+
 /**
  * Independent Plan Completeness Validation Engine for Naviq (Phase 4.7).
  * Evaluates whether a structurally valid and safe action plan actually satisfies
@@ -144,25 +146,12 @@ function detectDeterministicLimitations(intentText, intent, plan) {
   return Array.from(limitations);
 }
 
-const KEY_ENTITY_NAMES = new Set([
-  'product',
-  'product_1',
-  'product_2',
-  'item',
-  'comparison_item',
-  'topic',
-  'query',
-  'destination',
-  'origin',
-  'location',
-  'timeframe',
-  'date',
-  'quantity',
-  'device_type',
-  'category',
-  'ram',
-  'storage',
-  'refresh_rate',
+const NON_BLOCKING_PLATFORM_ENTITIES = new Set([
+  'website',
+  'site',
+  'platform',
+  'search_engine',
+  'browser',
 ]);
 
 function matchesRequirementInCorpus(req, corpus) {
@@ -182,6 +171,7 @@ function traceRequirements(plan, intent, actionCorpus, limitations) {
   const hasObservationAction = actions.some((a) =>
     ['SCROLL', 'SCROLL_INTO_VIEW', 'CLICK'].includes(a.actionType)
   );
+  const hasNavigateAction = actions.some((a) => a.actionType === 'NAVIGATE');
   const traceability = [];
 
   for (const constraint of intent?.constraints || []) {
@@ -191,6 +181,7 @@ function traceRequirements(plan, intent, actionCorpus, limitations) {
       /\b(criteria|rating|battery|popularity|difficulty|use_cases|quality)\b/i.test(
         constraint.type
       );
+    const isPreference = constraint.requirementLevel === 'PREFERRED';
 
     let status = REQUIREMENT_STATUSES.LOST;
     let reason = 'Constraint was not represented in planned browser actions.';
@@ -198,9 +189,9 @@ function traceRequirements(plan, intent, actionCorpus, limitations) {
     if (inActions) {
       status = REQUIREMENT_STATUSES.REPRESENTED_IN_ACTION;
       reason = 'Constraint is directly represented in planned browser actions.';
-    } else if (isObservationCriterion && hasObservationAction) {
+    } else if ((isObservationCriterion || isPreference) && hasObservationAction) {
       status = REQUIREMENT_STATUSES.REQUIRES_PAGE_OBSERVATION;
-      reason = 'Criterion is observable during planned page inspection steps.';
+      reason = 'Criterion/preference is observable during planned page inspection steps.';
     } else if (
       (constraint.category === 'OPERATIONAL' || isObservationCriterion) &&
       limitations.length > 0
@@ -215,6 +206,8 @@ function traceRequirements(plan, intent, actionCorpus, limitations) {
       value: constraint.value,
       operator: constraint.operator ?? null,
       unit: constraint.unit ?? null,
+      polarity: constraint.polarity ?? 'INCLUDE',
+      requirementLevel: constraint.requirementLevel ?? 'MANDATORY',
       originalText: constraint.originalText ?? null,
       status,
       reason,
@@ -223,24 +216,40 @@ function traceRequirements(plan, intent, actionCorpus, limitations) {
 
   for (const entity of intent?.entities || []) {
     const entityName = String(entity.name || '').toLowerCase();
-    if (!KEY_ENTITY_NAMES.has(entityName) && !/^product_\d+$/.test(entityName)) {
+    const inActions = tokenAppearsInCorpus(entity.value, actionCorpus);
+
+    // Website/platform entities are satisfied if the plan navigates to a matching host/URL
+    if (NON_BLOCKING_PLATFORM_ENTITIES.has(entityName) && hasNavigateAction && !inActions) {
+      traceability.push({
+        kind: 'entity',
+        name: entity.name,
+        value: entity.value,
+        operator: null,
+        unit: null,
+        polarity: 'INCLUDE',
+        requirementLevel: 'MANDATORY',
+        originalText: null,
+        status: REQUIREMENT_STATUSES.PRESERVED,
+        reason: 'Target website/platform is addressed via navigation.',
+      });
       continue;
     }
 
-    const inActions = tokenAppearsInCorpus(entity.value, actionCorpus);
     traceability.push({
       kind: 'entity',
       name: entity.name,
       value: entity.value,
       operator: null,
       unit: null,
+      polarity: 'INCLUDE',
+      requirementLevel: 'MANDATORY',
       originalText: null,
       status: inActions
         ? REQUIREMENT_STATUSES.REPRESENTED_IN_ACTION
         : REQUIREMENT_STATUSES.LOST,
       reason: inActions
         ? 'Entity is represented in planned browser actions.'
-        : 'Key entity was omitted from planned browser actions.',
+        : 'Entity was omitted from planned browser actions.',
     });
   }
 
@@ -282,11 +291,15 @@ export function evaluatePlanCompleteness(plan, intent, safetyValidation) {
     };
   }
 
-  if (intent?.status === 'NEEDS_CLARIFICATION' || plan?.status === 'NEEDS_CONTEXT') {
+  const contradictions = detectConstraintContradictions(intent?.constraints || []);
+  if (intent?.status === 'NEEDS_CLARIFICATION' || plan?.status === 'NEEDS_CONTEXT' || contradictions.length > 0) {
     return {
       status: PLAN_COMPLETENESS_STATUSES.NEEDS_CLARIFICATION,
       complete: false,
-      summary: 'Additional user clarification or page context is required to complete the plan.',
+      summary:
+        contradictions.length > 0
+          ? `Contradictory constraints detected: ${contradictions[0].description}`
+          : 'Additional user clarification or page context is required to complete the plan.',
       checks: {
         addressesObjective: false,
         preservesConstraints: true,

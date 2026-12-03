@@ -2,10 +2,13 @@ import { z } from 'zod';
 import { safeNonEmptyString } from '../../utils/validationSchemas.js';
 import {
   CONSTRAINT_CATEGORIES,
+  CONSTRAINT_COMBINATORS,
   CONSTRAINT_OPERATORS,
+  CONSTRAINT_POLARITIES,
   EXPECTED_OUTCOME_TYPES,
   INTENT_CATEGORIES,
   MISSING_INFO_SOURCES,
+  REQUIREMENT_LEVELS,
 } from '../../utils/intentSchemas.js';
 import { registerPromptTemplate } from '../promptRegistry.js';
 
@@ -32,8 +35,12 @@ export const intentUnderstandingPromptTemplate = registerPromptTemplate({
     '- "goal": concise normalized statement of what the user wants to accomplish.',
     '- "confidence": number between 0 and 1 reflecting clarity of the instruction.',
     '- "entities": array of { "name": string, "value": string, "confidence": number } for explicitly provided details (products, websites, locations, dates, people, categories, documents).',
-    `- "constraints": array of { "type": string, "value": string, "explicit": boolean, "category": ${CONSTRAINT_CATEGORIES.join('|')}, "operator": ${CONSTRAINT_OPERATORS.join('|')}, "numericValue": number|null, "unit": string|null, "originalText": string|null }.`,
-    '  CONSTRAINT FIDELITY: Preserve exact operators, values, and units. Never weaken "under ₹70,000" (operator="lt", numericValue=70000, unit="INR"), "at least 16GB RAM" (operator="gte", numericValue=16, unit="GB"), or "top five" (operator="top_n", numericValue=5).',
+    `- "constraints": array of { "type": string, "value": string, "explicit": boolean, "category": ${CONSTRAINT_CATEGORIES.join('|')}, "operator": ${CONSTRAINT_OPERATORS.join('|')}, "numericValue": number|null, "unit": string|null, "originalText": string|null, "polarity": ${CONSTRAINT_POLARITIES.join('|')}, "requirementLevel": ${REQUIREMENT_LEVELS.join('|')}, "combinator": ${CONSTRAINT_COMBINATORS.join('|')}, "condition": string|null }.`,
+    '  SEMANTIC INTERPRETATION RULES:',
+    '  - Preserve exact operators & units: "under ₹70,000" (operator="lt", numericValue=70000, unit="INR"), "at least 16GB" (operator="gte", numericValue=16, unit="GB"), "top five" (operator="top_n", numericValue=5).',
+    '  - Exclusions & negative requirements ("without ads", "exclude X", "not refurbished"): set polarity="EXCLUDE". Positive requirements use polarity="INCLUDE".',
+    '  - Preferences vs mandatory: "must have / required" -> requirementLevel="MANDATORY"; "preferably / ideally" -> requirementLevel="PREFERRED".',
+    '  - Logical combinations ("either A or B" -> combinator="OR"; combined conditions -> combinator="AND") and conditional instructions ("if under X, ..." -> set "condition").',
     `- "missingInformation": array of { "field": string, "reason": string, "blocksPlanning": boolean, "optional": boolean, "source": ${MISSING_INFO_SOURCES.join('|')} }.`,
     '  Set blocksPlanning: true and source: "USER_CLARIFICATION" ONLY when required user input (like travel origin/date or unspecified target item) is missing. Set blocksPlanning: false and source: "DISCOVERABLE_FROM_SITE" for details discoverable by searching/browsing.',
     '- "ambiguities": array of { "description": string, "interpretations": [string, ...], "reason": string } when multiple materially different meanings or contradictory constraints exist.',
