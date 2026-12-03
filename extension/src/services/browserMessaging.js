@@ -93,5 +93,5 @@ export function resolveTargetElement(target, options) {
 }
 
 export function executeBrowserAction(action) {
-  return sendMessageToBackground(MESSAGE_TYPES.EXECUTE_ACTION, { action });
+  return sendMessageToBackground(MESSAGE_TYPES.EXECUTE_ACTION, { action }, 20000);
 }

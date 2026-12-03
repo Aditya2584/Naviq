@@ -7,6 +7,12 @@ export const ACTION_TYPES = {
   TYPE: 'type',
   CLEAR: 'clear',
   FOCUS: 'focus',
+  SCROLL: 'scroll',
+  SCROLL_INTO_VIEW: 'scrollIntoView',
+  NAVIGATE: 'navigate',
+  BACK: 'back',
+  FORWARD: 'forward',
+  RELOAD: 'reload',
 };
 
 export const ACTION_STATUS = {
@@ -18,9 +24,26 @@ export const ACTION_STATUS = {
   TARGET_NOT_FOUND: 'TARGET_NOT_FOUND',
   AMBIGUOUS_TARGET: 'AMBIGUOUS_TARGET',
   INVALID_ACTION: 'INVALID_ACTION',
+  INVALID_URL: 'INVALID_URL',
+  NAVIGATION_TIMEOUT: 'NAVIGATION_TIMEOUT',
+  TAB_NOT_FOUND: 'TAB_NOT_FOUND',
+  CONTENT_SCRIPT_UNAVAILABLE: 'CONTENT_SCRIPT_UNAVAILABLE',
+  SCROLL_NOT_POSSIBLE: 'SCROLL_NOT_POSSIBLE',
 };
 
 const SUPPORTED_ACTION_TYPES = new Set(Object.values(ACTION_TYPES));
+const ACTIONS_WITHOUT_TARGET = new Set([
+  ACTION_TYPES.SCROLL,
+  ACTION_TYPES.NAVIGATE,
+  ACTION_TYPES.BACK,
+  ACTION_TYPES.FORWARD,
+  ACTION_TYPES.RELOAD,
+]);
+const SCROLL_DIRECTIONS = new Set(['up', 'down', 'top', 'bottom']);
+const SCROLL_BLOCK_OPTIONS = new Set(['start', 'center', 'end', 'nearest']);
+export const SCROLL_MIN_AMOUNT = 1;
+export const SCROLL_MAX_AMOUNT = 10000;
+export const SCROLL_DEFAULT_AMOUNT = 500;
 const EDITABLE_INPUT_TYPES = new Set([
   'text',
   'search',
@@ -89,15 +112,24 @@ export function validateActionSchema(rawAction) {
     };
   }
 
-  if (
-    typeof rawAction.target !== 'object' ||
-    rawAction.target === null ||
-    Array.isArray(rawAction.target)
-  ) {
+  const hasTarget = rawAction.target !== null && rawAction.target !== undefined;
+
+  if (!hasTarget && !ACTIONS_WITHOUT_TARGET.has(rawAction.type)) {
     return {
       valid: false,
       actionId,
       error: 'Action target must be a valid target description object.',
+    };
+  }
+
+  if (
+    hasTarget &&
+    (typeof rawAction.target !== 'object' || Array.isArray(rawAction.target))
+  ) {
+    return {
+      valid: false,
+      actionId,
+      error: 'Action target must be a plain object or null.',
     };
   }
 
@@ -112,6 +144,48 @@ export function validateActionSchema(rawAction) {
       actionId,
       error: 'Action parameters must be a plain object.',
     };
+  }
+
+  if (rawAction.type === ACTION_TYPES.SCROLL) {
+    const direction =
+      typeof parameters.direction === 'string'
+        ? parameters.direction.toLowerCase().trim()
+        : '';
+    if (!SCROLL_DIRECTIONS.has(direction)) {
+      return {
+        valid: false,
+        actionId,
+        error: 'Scroll action requires parameters.direction ("up", "down", "top", or "bottom").',
+      };
+    }
+
+    if (direction === 'up' || direction === 'down') {
+      const amount =
+        parameters.amount === undefined ? SCROLL_DEFAULT_AMOUNT : parameters.amount;
+      if (
+        typeof amount !== 'number' ||
+        Number.isNaN(amount) ||
+        amount < SCROLL_MIN_AMOUNT ||
+        amount > SCROLL_MAX_AMOUNT
+      ) {
+        return {
+          valid: false,
+          actionId,
+          error: `Scroll amount must be a number between ${SCROLL_MIN_AMOUNT} and ${SCROLL_MAX_AMOUNT}.`,
+        };
+      }
+    }
+  }
+
+  if (rawAction.type === ACTION_TYPES.SCROLL_INTO_VIEW) {
+    const block = parameters.block === undefined ? 'center' : parameters.block;
+    if (typeof block !== 'string' || !SCROLL_BLOCK_OPTIONS.has(block)) {
+      return {
+        valid: false,
+        actionId,
+        error: 'scrollIntoView parameters.block must be "start", "center", "end", or "nearest".',
+      };
+    }
   }
 
   if (rawAction.type === ACTION_TYPES.TYPE) {

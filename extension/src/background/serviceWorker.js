@@ -16,6 +16,10 @@ import {
   openTab,
   resolveTargetOnActiveTab,
 } from './tabManager.js';
+import {
+  executeNavigationAction,
+  isNavigationActionType,
+} from './navigationManager.js';
 
 chrome.runtime.onInstalled.addListener((details) => {
   console.info('[Naviq][SW] Extension installed/updated:', details.reason);
@@ -152,7 +156,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           ? message.payload
           : {};
 
-      executeActionOnActiveTab(payload.action)
+      const action = payload.action;
+      const runner = isNavigationActionType(action?.type)
+        ? executeNavigationAction(action)
+        : executeActionOnActiveTab(action);
+
+      runner
         .then((executionResult) => {
           sendResponse(executionResult);
         })
@@ -160,8 +169,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           console.error('[Naviq][SW] Error handling EXECUTE_ACTION:', error);
           sendResponse({
             success: false,
-            actionId: payload.action?.actionId || 'action-error',
+            actionId: action?.actionId || 'action-error',
+            actionType: action?.type || null,
             status: 'FAILED',
+            details: null,
             data: null,
             error: error?.message || 'Failed to execute browser action.',
           });

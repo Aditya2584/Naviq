@@ -47,7 +47,7 @@ function validateHttpUrl(rawUrl) {
   return parsed.toString();
 }
 
-function checkInspectableUrl(rawUrl) {
+export function checkInspectableUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || rawUrl.trim().length === 0) {
     return {
       allowed: false,
@@ -126,6 +126,30 @@ function sendMessageToTab(tabId, message, timeoutMs = TAB_MESSAGE_TIMEOUT_MS) {
   });
 }
 
+export async function ensureContentScript(tabId) {
+  let isInitialized = false;
+  try {
+    const pingResponse = await sendMessageToTab(
+      tabId,
+      { type: CONTENT_MESSAGE_TYPES.PING },
+      1500
+    );
+    isInitialized = Boolean(pingResponse?.success);
+  } catch {
+    isInitialized = false;
+  }
+
+  if (!isInitialized) {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: [CONTENT_SCRIPT_FILE],
+    });
+    console.info('[Naviq][TabManager] Injected content script into tab:', tabId);
+  }
+
+  return true;
+}
+
 /**
  * Ensures the content script is active in the current tab and executes a read-only action.
  * @param {string} contentMessageType
@@ -154,31 +178,13 @@ async function runContentScriptAction(
 
   const tabId = activeTab.id;
 
-  let isInitialized = false;
   try {
-    const pingResponse = await sendMessageToTab(
-      tabId,
-      { type: CONTENT_MESSAGE_TYPES.PING },
-      1500
+    await ensureContentScript(tabId);
+  } catch (error) {
+    console.error('[Naviq][TabManager] Content script injection failed:', error);
+    throw new Error(
+      error?.message || 'Unable to inject inspector into this page. Permissions may be restricted.'
     );
-    isInitialized = Boolean(pingResponse?.success);
-  } catch {
-    isInitialized = false;
-  }
-
-  if (!isInitialized) {
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: [CONTENT_SCRIPT_FILE],
-      });
-      console.info('[Naviq][TabManager] Injected content script into tab:', tabId);
-    } catch (error) {
-      console.error('[Naviq][TabManager] Content script injection failed:', error);
-      throw new Error(
-        error?.message || 'Unable to inject inspector into this page. Permissions may be restricted.'
-      );
-    }
   }
 
   let response;

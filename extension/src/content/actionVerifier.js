@@ -87,3 +87,36 @@ export function verifyFocusExecution(el) {
       : 'Element did not receive focus.',
   };
 }
+
+export function verifyScrollExecution(previousPosition, currentPosition) {
+  const deltaY = Math.abs(currentPosition.y - previousPosition.y);
+  const deltaX = Math.abs(currentPosition.x - previousPosition.x);
+  const moved = deltaY > 0 || deltaX > 0;
+
+  return {
+    verified: moved,
+    observation: moved
+      ? `Scrolled from (${previousPosition.x}, ${previousPosition.y}) to (${currentPosition.x}, ${currentPosition.y}).`
+      : 'Scroll position did not change.',
+  };
+}
+
+export function verifyElementInViewport(el) {
+  const rect = el.getBoundingClientRect();
+  const vw = window.innerWidth || document.documentElement.clientWidth;
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  const inViewport =
+    rect.width > 0 &&
+    rect.height > 0 &&
+    rect.bottom > 0 &&
+    rect.right > 0 &&
+    rect.top < vh &&
+    rect.left < vw;
+
+  return {
+    verified: inViewport,
+    observation: inViewport
+      ? 'Target element scrolled into viewport.'
+      : 'Target element is outside the visible viewport after scrolling.',
+  };
+}

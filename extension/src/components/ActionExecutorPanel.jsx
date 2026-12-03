@@ -9,6 +9,11 @@ const RESULT_BADGES = {
   TARGET_NOT_FOUND: 'bg-zinc-800 border-zinc-700 text-zinc-300',
   AMBIGUOUS_TARGET: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
   INVALID_ACTION: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+  INVALID_URL: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+  NAVIGATION_TIMEOUT: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
+  TAB_NOT_FOUND: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+  CONTENT_SCRIPT_UNAVAILABLE: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
+  SCROLL_NOT_POSSIBLE: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
 };
 
 export default function ActionExecutorPanel({
@@ -22,6 +27,7 @@ export default function ActionExecutorPanel({
   const [selectedElementId, setSelectedElementId] = useState('');
   const [actionType, setActionType] = useState('click');
   const [textValue, setTextValue] = useState('');
+  const [navUrl, setNavUrl] = useState('https://www.wikipedia.org/');
 
   useEffect(() => {
     if (elements.length > 0 && !elements.some((el) => el.elementId === selectedElementId)) {
@@ -29,17 +35,36 @@ export default function ActionExecutorPanel({
     }
   }, [elements, selectedElementId]);
 
-  const handleSubmit = (e) => {
+  const dispatchAction = (type, target = null, parameters = {}) => {
+    if (isBusy) return;
+    onExecute({
+      actionId: `action-${Date.now()}`,
+      type,
+      target,
+      parameters,
+    });
+  };
+
+  const handleElementActionSubmit = (e) => {
     e.preventDefault();
     if (isBusy || !selectedElementId) return;
 
-    onExecute({
-      actionId: `action-${Date.now()}`,
-      type: actionType,
-      target: { elementId: selectedElementId },
-      parameters: actionType === 'type' ? { text: textValue } : {},
-    });
+    const parameters =
+      actionType === 'type'
+        ? { text: textValue }
+        : actionType === 'scrollIntoView'
+          ? { block: 'center' }
+          : {};
+
+    dispatchAction(actionType, { elementId: selectedElementId }, parameters);
   };
+
+  const handleNavigateSubmit = (e) => {
+    e.preventDefault();
+    dispatchAction('navigate', null, { url: navUrl });
+  };
+
+  const details = result?.details || result?.data;
 
   return (
     <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 overflow-hidden">
@@ -68,25 +93,117 @@ export default function ActionExecutorPanel({
       </button>
 
       {open && (
-        <div className="border-t border-zinc-800 p-3 space-y-2.5">
-          {elements.length === 0 ? (
-            <div className="space-y-2 text-[11px] text-zinc-400">
-              <p>Scan interactive elements on the current page to select a target.</p>
+        <div className="border-t border-zinc-800 p-3 space-y-3">
+          {/* Page Scrolling Controls */}
+          <div className="space-y-1.5">
+            <span className="block text-[10px] font-medium text-zinc-400 uppercase tracking-wider">
+              Page Scrolling
+            </span>
+            <div className="grid grid-cols-4 gap-1.5">
               <button
                 type="button"
-                onClick={onScanElements}
                 disabled={isBusy}
-                className="w-full rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-[11px] font-medium text-zinc-100 transition-colors cursor-pointer disabled:opacity-50"
+                onClick={() => dispatchAction('scroll', null, { direction: 'up', amount: 500 })}
+                className="rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 px-2 py-1 text-[10px] text-zinc-200 cursor-pointer disabled:opacity-50"
               >
-                Scan Interactive Elements
+                Up
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => dispatchAction('scroll', null, { direction: 'down', amount: 500 })}
+                className="rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 px-2 py-1 text-[10px] text-zinc-200 cursor-pointer disabled:opacity-50"
+              >
+                Down
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => dispatchAction('scroll', null, { direction: 'top' })}
+                className="rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 px-2 py-1 text-[10px] text-zinc-200 cursor-pointer disabled:opacity-50"
+              >
+                Top
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => dispatchAction('scroll', null, { direction: 'bottom' })}
+                className="rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 px-2 py-1 text-[10px] text-zinc-200 cursor-pointer disabled:opacity-50"
+              >
+                Bottom
               </button>
             </div>
-          ) : (
-            <form onSubmit={handleSubmit} className="space-y-2">
-              <div>
-                <label className="block text-[10px] text-zinc-400 mb-1">
-                  Target element ({elements.length} detected)
-                </label>
+          </div>
+
+          {/* Browser Navigation Controls */}
+          <div className="space-y-1.5 pt-2 border-t border-zinc-800/70">
+            <span className="block text-[10px] font-medium text-zinc-400 uppercase tracking-wider">
+              Navigation
+            </span>
+            <form onSubmit={handleNavigateSubmit} className="flex gap-1.5">
+              <input
+                type="text"
+                value={navUrl}
+                onChange={(e) => setNavUrl(e.target.value)}
+                placeholder="https://example.com"
+                disabled={isBusy}
+                className="flex-1 min-w-0 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2 py-1 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500/80 focus:outline-none select-text"
+              />
+              <button
+                type="submit"
+                disabled={isBusy}
+                className="rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-2.5 py-1 text-[10px] font-medium text-zinc-100 cursor-pointer disabled:opacity-50"
+              >
+                Go
+              </button>
+            </form>
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => dispatchAction('back', null, {})}
+                className="rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 px-2 py-1 text-[10px] text-zinc-200 cursor-pointer disabled:opacity-50"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => dispatchAction('forward', null, {})}
+                className="rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 px-2 py-1 text-[10px] text-zinc-200 cursor-pointer disabled:opacity-50"
+              >
+                Forward
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => dispatchAction('reload', null, {})}
+                className="rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 px-2 py-1 text-[10px] text-zinc-200 cursor-pointer disabled:opacity-50"
+              >
+                Reload
+              </button>
+            </div>
+          </div>
+
+          {/* Element-Targeted Actions */}
+          <div className="space-y-1.5 pt-2 border-t border-zinc-800/70">
+            <span className="block text-[10px] font-medium text-zinc-400 uppercase tracking-wider">
+              Element Action
+            </span>
+            {elements.length === 0 ? (
+              <div className="space-y-2 text-[11px] text-zinc-400">
+                <p>Scan interactive elements to target a specific element.</p>
+                <button
+                  type="button"
+                  onClick={onScanElements}
+                  disabled={isBusy}
+                  className="w-full rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-[11px] font-medium text-zinc-100 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Scan Interactive Elements
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleElementActionSubmit} className="space-y-2">
                 <select
                   value={selectedElementId}
                   onChange={(e) => setSelectedElementId(e.target.value)}
@@ -103,53 +220,61 @@ export default function ActionExecutorPanel({
                     );
                   })}
                 </select>
-              </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <select
-                  value={actionType}
-                  onChange={(e) => setActionType(e.target.value)}
-                  disabled={isBusy}
-                  className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-2 py-1.5 text-[11px] text-zinc-100 focus:border-indigo-500/80 focus:outline-none"
-                >
-                  <option value="click">click</option>
-                  <option value="type">type</option>
-                  <option value="clear">clear</option>
-                  <option value="focus">focus</option>
-                </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={actionType}
+                    onChange={(e) => setActionType(e.target.value)}
+                    disabled={isBusy}
+                    className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-2 py-1.5 text-[11px] text-zinc-100 focus:border-indigo-500/80 focus:outline-none"
+                  >
+                    <option value="click">click</option>
+                    <option value="type">type</option>
+                    <option value="clear">clear</option>
+                    <option value="focus">focus</option>
+                    <option value="scrollIntoView">scrollIntoView</option>
+                  </select>
 
-                <button
-                  type="submit"
-                  disabled={isBusy || !selectedElementId}
-                  className="rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-[11px] font-medium text-white transition-colors cursor-pointer disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-not-allowed"
-                >
-                  Execute Action
-                </button>
-              </div>
+                  <button
+                    type="submit"
+                    disabled={isBusy || !selectedElementId}
+                    className="rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-[11px] font-medium text-white transition-colors cursor-pointer disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-not-allowed"
+                  >
+                    Execute Action
+                  </button>
+                </div>
 
-              {actionType === 'type' && (
-                <input
-                  type="text"
-                  value={textValue}
-                  onChange={(e) => setTextValue(e.target.value)}
-                  placeholder="Enter text to type..."
-                  disabled={isBusy}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500/80 focus:outline-none select-text"
-                />
-              )}
-            </form>
-          )}
+                {actionType === 'type' && (
+                  <input
+                    type="text"
+                    value={textValue}
+                    onChange={(e) => setTextValue(e.target.value)}
+                    placeholder="Enter text to type..."
+                    disabled={isBusy}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500/80 focus:outline-none select-text"
+                  />
+                )}
+              </form>
+            )}
+          </div>
 
           {result && (
             <div className="rounded-lg border border-zinc-800 bg-zinc-950/80 p-2.5 space-y-1.5 text-[11px]">
               <div className="flex items-center justify-between gap-2">
-                <span
-                  className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${
-                    RESULT_BADGES[result.status] || RESULT_BADGES.FAILED
-                  }`}
-                >
-                  {result.status}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${
+                      RESULT_BADGES[result.status] || RESULT_BADGES.FAILED
+                    }`}
+                  >
+                    {result.status}
+                  </span>
+                  {(result.actionType || details?.actionType) && (
+                    <span className="font-mono text-[10px] text-zinc-400">
+                      {result.actionType || details?.actionType}
+                    </span>
+                  )}
+                </div>
                 {result.actionId && (
                   <span className="font-mono text-[10px] text-zinc-500">
                     {result.actionId}
@@ -157,16 +282,41 @@ export default function ActionExecutorPanel({
                 )}
               </div>
 
-              {result.data && (
-                <div className="text-zinc-300 space-y-0.5">
-                  <div>
-                    Action: <strong className="text-zinc-100">{result.data.actionType}</strong> on{' '}
-                    <span className="font-mono text-indigo-300">{result.data.targetElementId}</span>
-                  </div>
-                  <div className="text-[10px] text-zinc-400">
-                    Verified: {result.data.verified ? 'Yes' : 'No'}
-                    {result.data.observation ? ` — ${result.data.observation}` : ''}
-                  </div>
+              {details && (
+                <div className="text-zinc-300 space-y-0.5 text-[10px]">
+                  {details.targetElementId && (
+                    <div>
+                      Target:{' '}
+                      <span className="font-mono text-indigo-300">
+                        {details.targetElementId}
+                      </span>
+                    </div>
+                  )}
+                  {details.previousPosition && details.currentPosition && (
+                    <div>
+                      Scroll: ({details.previousPosition.x}, {details.previousPosition.y}) → (
+                      {details.currentPosition.x}, {details.currentPosition.y})
+                    </div>
+                  )}
+                  {(details.previousUrl || details.currentUrl) && (
+                    <div className="space-y-0.5 break-all">
+                      {details.previousUrl && (
+                        <div className="text-zinc-400">From: {details.previousUrl}</div>
+                      )}
+                      {details.currentUrl && (
+                        <div className="text-emerald-300">To: {details.currentUrl}</div>
+                      )}
+                      {typeof details.contentScriptReady === 'boolean' && (
+                        <div className="text-zinc-400">
+                          Content script ready:{' '}
+                          {details.contentScriptReady ? 'Yes' : 'No'}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {details.observation && (
+                    <div className="text-zinc-400">{details.observation}</div>
+                  )}
                 </div>
               )}
 
