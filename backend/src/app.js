@@ -5,13 +5,14 @@ import morgan from 'morgan';
 
 import { createApiRouter } from './routes/index.js';
 import { createCorsOptions } from './config/cors.js';
+import { createApiRateLimiter } from './middleware/rateLimiter.js';
 import { notFoundHandler } from './middleware/notFoundHandler.js';
 import { createErrorHandler } from './middleware/errorHandler.js';
 
 /**
  * Creates and configures the Express application instance.
- * @param {{ port: number, nodeEnv: string, allowedOrigins: string[], isProduction: boolean }} config
- * @param {{ getDatabaseStatus?: Function }} [deps={}]
+ * @param {{ port: number, nodeEnv: string, allowedOrigins: string[], isProduction: boolean, rateLimitWindowMs: number, rateLimitMaxRequests: number }} config
+ * @param {{ getDatabaseStatus?: Function, getSocketStatus?: Function }} [deps={}]
  */
 export function createApp(config, deps = {}) {
   const app = express();
@@ -27,7 +28,7 @@ export function createApp(config, deps = {}) {
   app.use(express.json({ limit: '100kb' }));
   app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
-  app.use('/api', createApiRouter(config, deps));
+  app.use('/api', createApiRateLimiter(config), createApiRouter(config, deps));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(config));

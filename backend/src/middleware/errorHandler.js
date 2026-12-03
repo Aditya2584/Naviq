@@ -3,20 +3,34 @@ import { logger } from '../utils/logger.js';
 export function createErrorHandler(config) {
   // eslint-disable-next-line no-unused-vars
   return function errorHandler(err, req, res, _next) {
-    const statusCode =
-      Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
-        ? err.statusCode
-        : err?.message === 'Not allowed by CORS'
-          ? 403
-          : 500;
+    let statusCode = 500;
+    let code = 'INTERNAL_SERVER_ERROR';
+    let message = 'An internal server error occurred.';
 
-    const code =
-      err?.code ||
-      (statusCode === 403
-        ? 'CORS_FORBIDDEN'
-        : statusCode >= 500
-          ? 'INTERNAL_SERVER_ERROR'
-          : 'BAD_REQUEST');
+    if (err?.type === 'entity.too.large' || err?.status === 413) {
+      statusCode = 413;
+      code = 'PAYLOAD_TOO_LARGE';
+      message = 'Request payload exceeds the maximum allowed size.';
+    } else if (
+      err?.type === 'entity.parse.failed' ||
+      (err instanceof SyntaxError && err?.status === 400)
+    ) {
+      statusCode = 400;
+      code = 'INVALID_JSON';
+      message = 'Malformed JSON in request body.';
+    } else if (err?.message === 'Not allowed by CORS' || err?.code === 'CORS_FORBIDDEN') {
+      statusCode = 403;
+      code = 'CORS_FORBIDDEN';
+      message = 'Origin not allowed by CORS.';
+    } else if (
+      Number.isInteger(err?.statusCode) &&
+      err.statusCode >= 400 &&
+      err.statusCode < 500
+    ) {
+      statusCode = err.statusCode;
+      code = err.code || 'BAD_REQUEST';
+      message = err.message || 'Invalid request.';
+    }
 
     logger.error('Request error', {
       method: req.method,
@@ -25,19 +39,21 @@ export function createErrorHandler(config) {
       code,
     });
 
-    const message =
-      statusCode >= 500 && config.isProduction
-        ? 'An internal server error occurred.'
-        : statusCode >= 500
-          ? 'An internal server error occurred.'
-          : err?.message || 'Request failed.';
-
-    res.status(statusCode).json({
+    const responseBody = {
       success: false,
       error: {
         code,
-        message,
+        message:
+          statusCode >= 500 && config.isProduction
+            ? 'An internal server error occurred.'
+            : message,
       },
-    });
+    };
+
+    if (code === 'VALIDATION_ERROR' && Array.isArray(err?.details)) {
+      responseBody.error.details = err.details;
+    }
+
+    res.status(statusCode).json(responseBody);
   };
 }

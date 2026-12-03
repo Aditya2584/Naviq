@@ -8,7 +8,7 @@ let activeIo = null;
 /**
  * Attaches a Socket.IO server to an existing HTTP server.
  * @param {import('http').Server} httpServer
- * @param {{ allowedOrigins: string[], isProduction: boolean }} config
+ * @param {object} config
  * @returns {Server}
  */
 export function createSocketServer(httpServer, config) {
@@ -16,15 +16,42 @@ export function createSocketServer(httpServer, config) {
     return activeIo;
   }
 
+  const maxConnectionsPerIp = config.socketMaxConnectionsPerIp ?? 20;
+  const connectionsByIp = new Map();
+
   const io = new Server(httpServer, {
     cors: createCorsOptions(config),
+    maxHttpBufferSize: 16 * 1024, // 16 KB transport limit
     pingTimeout: 20000,
     pingInterval: 25000,
     connectTimeout: 10000,
   });
 
+  io.use((socket, next) => {
+    const ip = socket.handshake.address || 'unknown';
+    const currentCount = connectionsByIp.get(ip) || 0;
+    if (currentCount >= maxConnectionsPerIp) {
+      logger.warn('Socket connection rate/concurrency limit exceeded', { ip });
+      const err = new Error('Too many concurrent connections.');
+      err.data = { code: 'RATE_LIMIT_EXCEEDED' };
+      return next(err);
+    }
+
+    connectionsByIp.set(ip, currentCount + 1);
+    socket.once('disconnect', () => {
+      const remaining = (connectionsByIp.get(ip) || 1) - 1;
+      if (remaining <= 0) {
+        connectionsByIp.delete(ip);
+      } else {
+        connectionsByIp.set(ip, remaining);
+      }
+    });
+
+    return next();
+  });
+
   io.on('connection', (socket) => {
-    registerSocketHandlers(socket);
+    registerSocketHandlers(socket, config);
   });
 
   io.engine.on('connection_error', (err) => {

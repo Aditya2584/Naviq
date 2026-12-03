@@ -4,15 +4,15 @@ dotenv.config();
 
 const VALID_ENVIRONMENTS = new Set(['development', 'test', 'production']);
 
-function parsePort(rawPort) {
-  if (rawPort === undefined || rawPort === null || String(rawPort).trim() === '') {
-    return 5000;
+function parsePositiveInt(rawValue, fallback, name, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+    return fallback;
   }
 
-  const parsed = Number(rawPort);
-  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+  const parsed = Number(rawValue);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
     throw new Error(
-      `Invalid PORT "${rawPort}". PORT must be an integer between 1 and 65535.`
+      `Invalid ${name} "${rawValue}". ${name} must be an integer between ${min} and ${max}.`
     );
   }
   return parsed;
@@ -118,17 +118,53 @@ function parseMongoUri(rawUri, { required = false } = {}) {
  */
 export function loadEnvConfig(sourceEnv = process.env, options = {}) {
   const nodeEnv = parseNodeEnv(sourceEnv.NODE_ENV);
-  const port = parsePort(sourceEnv.PORT);
+  const port = parsePositiveInt(sourceEnv.PORT, 5000, 'PORT', { min: 1, max: 65535 });
   const allowedOrigins = parseAllowedOrigins(sourceEnv.CLIENT_ORIGIN, nodeEnv);
   const mongoUri = parseMongoUri(sourceEnv.MONGODB_URI, {
     required: Boolean(options.requireDatabase),
   });
+
+  const rateLimitWindowMs = parsePositiveInt(
+    sourceEnv.RATE_LIMIT_WINDOW_MS,
+    60000,
+    'RATE_LIMIT_WINDOW_MS',
+    { min: 1000, max: 3600000 }
+  );
+  const rateLimitMaxRequests = parsePositiveInt(
+    sourceEnv.RATE_LIMIT_MAX_REQUESTS,
+    100,
+    'RATE_LIMIT_MAX_REQUESTS',
+    { min: 1, max: 10000 }
+  );
+  const socketRateLimitWindowMs = parsePositiveInt(
+    sourceEnv.SOCKET_RATE_LIMIT_WINDOW_MS,
+    10000,
+    'SOCKET_RATE_LIMIT_WINDOW_MS',
+    { min: 1000, max: 3600000 }
+  );
+  const socketRateLimitMaxEvents = parsePositiveInt(
+    sourceEnv.SOCKET_RATE_LIMIT_MAX_EVENTS,
+    30,
+    'SOCKET_RATE_LIMIT_MAX_EVENTS',
+    { min: 1, max: 5000 }
+  );
+  const socketMaxConnectionsPerIp = parsePositiveInt(
+    sourceEnv.SOCKET_MAX_CONNECTIONS_PER_IP,
+    20,
+    'SOCKET_MAX_CONNECTIONS_PER_IP',
+    { min: 1, max: 1000 }
+  );
 
   return {
     port,
     nodeEnv,
     allowedOrigins,
     mongoUri,
+    rateLimitWindowMs,
+    rateLimitMaxRequests,
+    socketRateLimitWindowMs,
+    socketRateLimitMaxEvents,
+    socketMaxConnectionsPerIp,
     isProduction: nodeEnv === 'production',
     isDevelopment: nodeEnv === 'development',
   };

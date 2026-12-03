@@ -13,7 +13,13 @@ function sendAck(ack, response) {
   }
 }
 
-function emitSocketError(socket, ack, code, message) {
+function emitSocketError(socket, ack, code, message, eventName) {
+  logger.warn('Socket event rejected', {
+    socketId: socket.id,
+    event: eventName,
+    code,
+  });
+
   const errorPayload = {
     code,
     message,
@@ -28,11 +34,31 @@ function emitSocketError(socket, ack, code, message) {
   });
 }
 
+function createEventRateLimiter(windowMs, maxEvents) {
+  const timestamps = [];
+  return function allowEvent() {
+    const now = Date.now();
+    while (timestamps.length > 0 && now - timestamps[0] >= windowMs) {
+      timestamps.shift();
+    }
+    if (timestamps.length >= maxEvents) {
+      return false;
+    }
+    timestamps.push(now);
+    return true;
+  };
+}
+
 /**
  * Registers connection lifecycle and validated event handlers on a Socket.IO socket.
  * @param {import('socket.io').Socket} socket
+ * @param {{ socketRateLimitWindowMs?: number, socketRateLimitMaxEvents?: number }} [config={}]
  */
-export function registerSocketHandlers(socket) {
+export function registerSocketHandlers(socket, config = {}) {
+  const windowMs = config.socketRateLimitWindowMs ?? 10000;
+  const maxEvents = config.socketRateLimitMaxEvents ?? 30;
+  const allowEvent = createEventRateLimiter(windowMs, maxEvents);
+
   logger.info('Socket client connected', { socketId: socket.id });
 
   socket.emit(SOCKET_EVENTS.SERVER_CONNECTED, {
@@ -43,18 +69,34 @@ export function registerSocketHandlers(socket) {
   });
 
   socket.on(SOCKET_EVENTS.CLIENT_PING, (payload, ack) => {
-    try {
-      // Handle case where client omits payload and passes ack as first arg
-      let actualPayload = payload;
-      let actualAck = ack;
-      if (typeof payload === 'function') {
-        actualAck = payload;
-        actualPayload = undefined;
-      }
+    let actualPayload = payload;
+    let actualAck = ack;
+    if (typeof payload === 'function') {
+      actualAck = payload;
+      actualPayload = undefined;
+    }
 
+    if (!allowEvent()) {
+      emitSocketError(
+        socket,
+        actualAck,
+        SOCKET_ERROR_CODES.RATE_LIMIT_EXCEEDED,
+        'Socket event rate limit exceeded. Please slow down.',
+        SOCKET_EVENTS.CLIENT_PING
+      );
+      return;
+    }
+
+    try {
       const validation = validatePingPayload(actualPayload);
       if (!validation.valid) {
-        emitSocketError(socket, actualAck, validation.code, validation.message);
+        emitSocketError(
+          socket,
+          actualAck,
+          validation.code,
+          validation.message,
+          SOCKET_EVENTS.CLIENT_PING
+        );
         return;
       }
 
@@ -71,18 +113,36 @@ export function registerSocketHandlers(socket) {
       });
       emitSocketError(
         socket,
-        typeof ack === 'function' ? ack : undefined,
+        actualAck,
         SOCKET_ERROR_CODES.INTERNAL_SOCKET_ERROR,
-        'Failed to process ping.'
+        'Failed to process ping.',
+        SOCKET_EVENTS.CLIENT_PING
       );
     }
   });
 
   socket.on(SOCKET_EVENTS.CLIENT_JOIN_SESSION, async (payload, ack) => {
+    if (!allowEvent()) {
+      emitSocketError(
+        socket,
+        ack,
+        SOCKET_ERROR_CODES.RATE_LIMIT_EXCEEDED,
+        'Socket event rate limit exceeded. Please slow down.',
+        SOCKET_EVENTS.CLIENT_JOIN_SESSION
+      );
+      return;
+    }
+
     try {
       const validation = validateSessionPayload(payload);
       if (!validation.valid) {
-        emitSocketError(socket, ack, validation.code, validation.message);
+        emitSocketError(
+          socket,
+          ack,
+          validation.code,
+          validation.message,
+          SOCKET_EVENTS.CLIENT_JOIN_SESSION
+        );
         return;
       }
 
@@ -119,16 +179,34 @@ export function registerSocketHandlers(socket) {
         socket,
         ack,
         SOCKET_ERROR_CODES.INTERNAL_SOCKET_ERROR,
-        'Failed to join session.'
+        'Failed to join session.',
+        SOCKET_EVENTS.CLIENT_JOIN_SESSION
       );
     }
   });
 
   socket.on(SOCKET_EVENTS.CLIENT_LEAVE_SESSION, async (payload, ack) => {
+    if (!allowEvent()) {
+      emitSocketError(
+        socket,
+        ack,
+        SOCKET_ERROR_CODES.RATE_LIMIT_EXCEEDED,
+        'Socket event rate limit exceeded. Please slow down.',
+        SOCKET_EVENTS.CLIENT_LEAVE_SESSION
+      );
+      return;
+    }
+
     try {
       const validation = validateSessionPayload(payload);
       if (!validation.valid) {
-        emitSocketError(socket, ack, validation.code, validation.message);
+        emitSocketError(
+          socket,
+          ack,
+          validation.code,
+          validation.message,
+          SOCKET_EVENTS.CLIENT_LEAVE_SESSION
+        );
         return;
       }
 
@@ -141,7 +219,8 @@ export function registerSocketHandlers(socket) {
           socket,
           ack,
           SOCKET_ERROR_CODES.NOT_IN_SESSION,
-          `Socket is not currently in session "${sessionId}".`
+          `Socket is not currently in session "${sessionId}".`,
+          SOCKET_EVENTS.CLIENT_LEAVE_SESSION
         );
         return;
       }
@@ -164,7 +243,8 @@ export function registerSocketHandlers(socket) {
         socket,
         ack,
         SOCKET_ERROR_CODES.INTERNAL_SOCKET_ERROR,
-        'Failed to leave session.'
+        'Failed to leave session.',
+        SOCKET_EVENTS.CLIENT_LEAVE_SESSION
       );
     }
   });
