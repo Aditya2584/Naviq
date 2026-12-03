@@ -108,3 +108,31 @@ export function executeBrowserAction(action) {
     20000
   );
 }
+
+export function getBackendStatus() {
+  return sendMessageToBackground(MESSAGE_TYPES.BACKEND_GET_STATUS, {});
+}
+
+export function checkBackendHealthStatus() {
+  return sendMessageToBackground(MESSAGE_TYPES.BACKEND_CHECK_HEALTH, {});
+}
+
+export function checkBackendReadinessStatus() {
+  return sendMessageToBackground(MESSAGE_TYPES.BACKEND_CHECK_READINESS, {});
+}
+
+export function connectBackendSocketClient() {
+  return sendMessageToBackground(MESSAGE_TYPES.BACKEND_CONNECT_SOCKET, {});
+}
+
+export function disconnectBackendSocketClient() {
+  return sendMessageToBackground(MESSAGE_TYPES.BACKEND_DISCONNECT_SOCKET, {});
+}
+
+export function startBackendTestSession() {
+  return sendMessageToBackground(MESSAGE_TYPES.BACKEND_START_SESSION, {});
+}
+
+export function endBackendTestSession() {
+  return sendMessageToBackground(MESSAGE_TYPES.BACKEND_END_SESSION, {});
+}

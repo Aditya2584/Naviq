@@ -5,14 +5,22 @@ import InspectionSummary from '../components/InspectionSummary.jsx';
 import InteractiveElementsPanel from '../components/InteractiveElementsPanel.jsx';
 import TargetResolverPanel from '../components/TargetResolverPanel.jsx';
 import ActionExecutorPanel from '../components/ActionExecutorPanel.jsx';
-import { DEFAULT_TARGET_URL } from '../shared/messages.js';
+import BackendStatusPanel from '../components/BackendStatusPanel.jsx';
+import { DEFAULT_TARGET_URL, MESSAGE_TYPES } from '../shared/messages.js';
 import {
+  checkBackendHealthStatus,
+  checkBackendReadinessStatus,
+  connectBackendSocketClient,
   detectInteractiveElements,
+  disconnectBackendSocketClient,
+  endBackendTestSession,
   executeBrowserAction,
   fetchActiveTabInfo,
+  getBackendStatus,
   inspectCurrentPage,
   openBrowserTab,
   resolveTargetElement,
+  startBackendTestSession,
 } from '../services/browserMessaging.js';
 
 function SpinnerIcon() {
@@ -51,6 +59,8 @@ export default function Popup() {
   const [actionResult, setActionResult] = useState(null);
   const [actionHistory, setActionHistory] = useState([]);
   const [activeTabInfo, setActiveTabInfo] = useState(null);
+  const [backendSnapshot, setBackendSnapshot] = useState(null);
+  const [isBackendBusy, setIsBackendBusy] = useState(false);
   const isBusyRef = useRef(false);
   const latestActionRequestIdRef = useRef(null);
 
@@ -63,6 +73,21 @@ export default function Popup() {
 
   useEffect(() => {
     refreshActiveTabInfo();
+    getBackendStatus().then((res) => {
+      if (res.success && res.data) {
+        setBackendSnapshot(res.data);
+      }
+    });
+
+    if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+      const onStatusMessage = (msg) => {
+        if (msg?.type === MESSAGE_TYPES.BACKEND_STATUS_UPDATED && msg.payload) {
+          setBackendSnapshot(msg.payload);
+        }
+      };
+      chrome.runtime.onMessage.addListener(onStatusMessage);
+      return () => chrome.runtime.onMessage.removeListener(onStatusMessage);
+    }
   }, []);
 
   const trimmedInstruction = instruction.trim();
@@ -186,12 +211,6 @@ export default function Popup() {
       const response = await resolveTargetElement(target);
       setTargetResult(response);
       setStatus(response.success ? 'success' : 'error');
-      if (
-        response.success &&
-        ['navigate', 'back', 'forward', 'reload'].includes(action.type)
-      ) {
-        refreshActiveTabInfo();
-      }
     } finally {
       isBusyRef.current = false;
     }
@@ -244,6 +263,30 @@ export default function Popup() {
       isBusyRef.current = false;
     }
   };
+
+  const runBackendAction = async (fn) => {
+    if (isBackendBusy) return;
+    setIsBackendBusy(true);
+    try {
+      const res = await fn();
+      if (res.success && res.data?.snapshot) {
+        setBackendSnapshot(res.data.snapshot);
+      }
+    } finally {
+      setIsBackendBusy(false);
+    }
+  };
+
+  const handleCheckBackendHealth = () =>
+    runBackendAction(async () => {
+      await checkBackendHealthStatus();
+      return checkBackendReadinessStatus();
+    });
+
+  const handleConnectSocket = () => runBackendAction(connectBackendSocketClient);
+  const handleDisconnectSocket = () => runBackendAction(disconnectBackendSocketClient);
+  const handleStartSession = () => runBackendAction(startBackendTestSession);
+  const handleEndSession = () => runBackendAction(endBackendTestSession);
 
   return (
     <main className="w-[380px] p-4 bg-zinc-950 text-zinc-100 select-none">
@@ -430,6 +473,15 @@ export default function Popup() {
           onExecute={handleExecuteAction}
           result={actionResult}
           history={actionHistory}
+        />
+        <BackendStatusPanel
+          backendSnapshot={backendSnapshot}
+          isBackendBusy={isBackendBusy}
+          onCheckHealth={handleCheckBackendHealth}
+          onConnectSocket={handleConnectSocket}
+          onDisconnectSocket={handleDisconnectSocket}
+          onStartSession={handleStartSession}
+          onEndSession={handleEndSession}
         />
       </section>
 

@@ -1,6 +1,7 @@
 import http from 'http';
 import { loadEnvConfig } from './config/env.js';
 import { connectDatabase, disconnectDatabase } from './config/database.js';
+import { closeSocketServer, createSocketServer } from './sockets/socketServer.js';
 import { createApp } from './app.js';
 import { logger } from './utils/logger.js';
 
@@ -14,10 +15,13 @@ try {
 
 const app = createApp(config);
 const server = http.createServer(app);
+const io = createSocketServer(server, config);
 
 let isShuttingDown = false;
 
 async function closeResources() {
+  await closeSocketServer(io);
+
   if (server.listening) {
     await new Promise((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
@@ -88,6 +92,7 @@ async function startServer() {
       'Database connection failed. Refusing to start HTTP server.',
       { message: error?.message || 'Unable to connect to MongoDB.' }
     );
+    await closeSocketServer(io);
     process.exit(1);
   }
 

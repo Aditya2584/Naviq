@@ -69,15 +69,20 @@ test('loadEnvConfig validates PORT, NODE_ENV, CLIENT_ORIGIN, and MONGODB_URI', (
   );
 });
 
-test('GET /api/health returns 200 and /api/health/ready reflects database status', async () => {
+test('GET /api/health returns 200 and /api/health/ready reflects database and socket status', async () => {
   const config = loadEnvConfig({ NODE_ENV: 'test', PORT: '5000' });
   let mockConnected = true;
+  let mockSocketReady = true;
 
   const app = createApp(config, {
     getDatabaseStatus: () => ({
       connected: mockConnected,
       readyState: mockConnected ? 1 : 0,
       stateLabel: mockConnected ? 'connected' : 'disconnected',
+    }),
+    getSocketStatus: () => ({
+      ready: mockSocketReady,
+      status: mockSocketReady ? 'ready' : 'unavailable',
     }),
   });
   const { server, baseUrl } = await startTestServer(app);
@@ -89,13 +94,14 @@ test('GET /api/health returns 200 and /api/health/ready reflects database status
     assert.equal(healthBody.success, true);
     assert.equal(healthBody.message, 'Naviq backend is running');
 
-    // Ready when DB connected
+    // Ready when DB and Socket.IO are ready
     const readyRes = await fetch(`${baseUrl}/api/health/ready`);
     assert.equal(readyRes.status, 200);
     const readyBody = await readyRes.json();
     assert.equal(readyBody.success, true);
     assert.equal(readyBody.checks.server, 'ready');
     assert.equal(readyBody.checks.database, 'connected');
+    assert.equal(readyBody.checks.socket, 'ready');
 
     // 503 when DB disconnected
     mockConnected = false;
@@ -105,6 +111,7 @@ test('GET /api/health returns 200 and /api/health/ready reflects database status
     assert.equal(unreadyBody.success, false);
     assert.equal(unreadyBody.checks.server, 'ready');
     assert.equal(unreadyBody.checks.database, 'unavailable');
+    assert.equal(unreadyBody.checks.socket, 'ready');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

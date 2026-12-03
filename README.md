@@ -2,7 +2,7 @@
 
 **Naviq** is an independent AI-powered browser automation platform built as a Chrome Extension (Manifest V3). It is designed to let users provide natural-language instructions so an AI agent can autonomously interact with websites, navigate pages, extract information, fill forms, recover from errors, and complete workflows with human approval.
 
-> **Current Status:** Phase 2 Complete (Chrome Extension DOM & Action Engine) + Phase 3.1 Complete (Node.js + Express Backend Foundation).
+> **Current Status:** Phase 2 Complete (Chrome Extension) + Phase 3.1–3.4 Complete (Express Backend, MongoDB Atlas, Socket.IO, Extension ↔ Backend Integration).
 
 ## Project Structure
 
@@ -89,6 +89,14 @@ Environment variables (`backend/.env`):
 - `PORT` (default `5000`)
 - `NODE_ENV` (`development` | `test` | `production`)
 - `CLIENT_ORIGIN` (comma-separated CORS allowlist; add `chrome-extension://<your-extension-id>` when integrating the extension)
+- `MONGODB_URI` (required at server startup; configure your local MongoDB Atlas SRV connection string in `backend/.env` — never commit real credentials)
+
+### MongoDB Atlas Setup
+
+1. Create or open your MongoDB Atlas cluster and obtain the Node.js connection string (`mongodb+srv://...`).
+2. Copy `backend/.env.example` to `backend/.env` and set `MONGODB_URI`.
+3. Ensure your local IP is allowlisted in Atlas Network Access.
+4. Start the backend (`npm run dev` or `npm start`); the HTTP server will start only after MongoDB connects.
 
 ### Commands
 
@@ -102,7 +110,16 @@ npm test        # Run backend unit & HTTP tests
 ### Health Endpoints
 
 - `GET /api/health` — Returns backend liveness status, environment, and timestamp.
-- `GET /api/health/ready` — Returns backend readiness status.
+- `GET /api/health/ready` — Returns HTTP `200` when server, MongoDB, and Socket.IO are all ready, or HTTP `503` if MongoDB or Socket.IO is unavailable.
+
+### Socket.IO Real-Time Infrastructure
+
+- Attached to the Express HTTP server (`backend/src/sockets/socketServer.js`) using the shared explicit CORS allowlist.
+- **Events:**
+  - Client → Server: `client:ping`, `client:join-session`, `client:leave-session`
+  - Server → Client: `server:connected`, `server:pong`, `server:error`, `session:joined`, `session:left`
+- **Development-only session isolation:** `sessionId` values (`4–64` alphanumeric/`_`/`-` chars) isolate rooms for development testing only and are **not** authentication or ownership proof (user auth is deferred to a later phase).
+- **Test client:** Start the backend (`npm run dev` or `npm start`), then run `node scripts/socketTestClient.js` inside `backend/` to verify connect, ping/pong, join, invalid-session error, leave, and disconnect.
 
 ## Loading & Testing in Chrome
 
@@ -121,6 +138,13 @@ npm test        # Run backend unit & HTTP tests
 - Target resolution engine with weighted scoring, contradiction checks, ambiguity detection, and `WeakRef` stale-element tracking.
 - Controlled action execution (`click`, `type`, `clear`, `focus`, `scroll`, `scrollIntoView`) with safety blocks (`APPROVAL_REQUIRED` / `ACTION_BLOCKED`), post-action verification, max-1 stale-element/content-script recovery, per-tab concurrency locking, and standardized error classification.
 - Safe browser navigation (`navigate`, `back`, `forward`, `reload`) with protocol validation, bounded timeouts, tab-closure detection, SPA/full navigation tracking, and automatic content-script reinjection.
+
+## Extension ↔ Backend Integration
+
+- **Centralized Backend URL (`extension/src/config/backendConfig.js`):** Defaults to `http://localhost:5000`; override at build time via `VITE_NAVIQ_BACKEND_URL`.
+- **Extension Permissions:** Added `storage` (persists temporary development session IDs across MV3 service worker restarts) and explicit `host_permissions` (`http://localhost:5000/*`, `http://127.0.0.1:5000/*`).
+- **CORS Setup:** Copy your extension ID from `chrome://extensions` and add `CLIENT_ORIGIN=chrome-extension://<your-extension-id>` to `backend/.env`.
+- **Development Session Disclaimer:** Development sessions (`dev-<uuid>`) use `chrome.storage.local` and Socket.IO rooms for isolation testing only; they are **not** authenticated or production-secure.
 
 ## Permissions & `activeTab` Behavior
 

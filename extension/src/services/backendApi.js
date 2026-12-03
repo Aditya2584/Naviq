@@ -1,0 +1,157 @@
+/**
+ * Reusable HTTP client for communicating with the Naviq backend API.
+ * Used exclusively by the background service worker (never called directly from popup).
+ */
+
+import { BACKEND_CONFIG } from '../config/backendConfig.js';
+
+export async function requestBackend(
+  path,
+  {
+    method = 'GET',
+    body = null,
+    timeoutMs = BACKEND_CONFIG.requestTimeoutMs,
+    baseUrl = BACKEND_CONFIG.baseUrl,
+    fetchImpl = globalThis.fetch,
+  } = {}
+) {
+  if (typeof fetchImpl !== 'function') {
+    return {
+      success: false,
+      statusCode: 0,
+      data: null,
+      error: 'Fetch API is unavailable in this environment.',
+    };
+  }
+
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const url = `${baseUrl.replace(/\/+$/, '')}${normalizedPath}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetchImpl(url, {
+      method,
+      headers: {
+        Accept: 'application/json',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+
+    let parsedBody = null;
+    try {
+      parsedBody = await response.json();
+    } catch {
+      return {
+        success: false,
+        statusCode: response.status,
+        data: null,
+        error: `Invalid JSON response from backend (HTTP ${response.status}).`,
+      };
+    }
+
+    if (!parsedBody || typeof parsedBody !== 'object') {
+      return {
+        success: false,
+        statusCode: response.status,
+        data: null,
+        error: 'Malformed response payload from backend.',
+      };
+    }
+
+    if (!response.ok) {
+      return {
+        success: false,
+        statusCode: response.status,
+        data: parsedBody,
+        error:
+          parsedBody?.error?.message ||
+          parsedBody?.message ||
+          `Backend returned HTTP ${response.status}.`,
+      };
+    }
+
+    return {
+      success: true,
+      statusCode: response.status,
+      data: parsedBody,
+      error: null,
+    };
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      return {
+        success: false,
+        statusCode: 0,
+        data: null,
+        error: `Backend request timed out after ${timeoutMs}ms.`,
+      };
+    }
+
+    return {
+      success: false,
+      statusCode: 0,
+      data: null,
+      error: 'Unable to reach Naviq backend. Ensure the server is running.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function checkBackendHealth(options = {}) {
+  const res = await requestBackend('/api/health', options);
+  if (!res.success) {
+    return {
+      success: false,
+      backendStatus: 'disconnected',
+      data: null,
+      error: res.error,
+    };
+  }
+
+  return {
+    success: true,
+    backendStatus: 'connected',
+    data: res.data,
+    error: null,
+  };
+}
+
+export async function checkBackendReadiness(options = {}) {
+  const res = await requestBackend('/api/health/ready', options);
+
+  // HTTP 503 with valid checks JSON still tells us the server is reachable while DB/socket is unavailable
+  if (res.statusCode === 503 && res.data?.checks) {
+    return {
+      success: false,
+      backendStatus: res.data.checks.server === 'ready' ? 'connected' : 'disconnected',
+      databaseStatus: res.data.checks.database === 'connected' ? 'ready' : 'unavailable',
+      socketServerStatus: res.data.checks.socket === 'ready' ? 'ready' : 'unavailable',
+      data: res.data,
+      error: res.data.message || 'Backend is not ready.',
+    };
+  }
+
+  if (!res.success) {
+    return {
+      success: false,
+      backendStatus: 'disconnected',
+      databaseStatus: 'unknown',
+      socketServerStatus: 'unknown',
+      data: null,
+      error: res.error,
+    };
+  }
+
+  const checks = res.data?.checks || {};
+  return {
+    success: true,
+    backendStatus: 'connected',
+    databaseStatus: checks.database === 'connected' ? 'ready' : 'unavailable',
+    socketServerStatus: checks.socket === 'ready' ? 'ready' : 'unavailable',
+    data: res.data,
+    error: null,
+  };
+}

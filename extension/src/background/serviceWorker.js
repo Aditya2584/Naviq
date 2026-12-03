@@ -22,10 +22,29 @@ import {
   executeNavigationAction,
   isNavigationActionType,
 } from './navigationManager.js';
+import {
+  connectBackendSocket,
+  disconnectBackendSocket,
+  endTestSession,
+  getBackendConnectionSnapshot,
+  refreshBackendHealth,
+  refreshBackendReadiness,
+  restoreBackendSessionIfPresent,
+  startTestSession,
+} from './backendSocketManager.js';
 
 chrome.runtime.onInstalled.addListener((details) => {
   console.info('[Naviq][SW] Extension installed/updated:', details.reason);
+  restoreBackendSessionIfPresent();
 });
+
+chrome.runtime.onStartup.addListener(() => {
+  console.info('[Naviq][SW] Browser startup detected.');
+  restoreBackendSessionIfPresent();
+});
+
+// Attempt session restoration when an idle MV3 service worker wakes up
+restoreBackendSessionIfPresent();
 
 function isValidMessage(message) {
   return (
@@ -205,6 +224,65 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           });
         });
 
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.BACKEND_GET_STATUS) {
+      sendResponse(createSuccessResponse(getBackendConnectionSnapshot()));
+      return false;
+    }
+
+    if (message.type === MESSAGE_TYPES.BACKEND_CHECK_HEALTH) {
+      refreshBackendHealth()
+        .then((res) => sendResponse(createSuccessResponse(res)))
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Health check failed.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.BACKEND_CHECK_READINESS) {
+      refreshBackendReadiness()
+        .then((res) => sendResponse(createSuccessResponse(res)))
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Readiness check failed.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.BACKEND_CONNECT_SOCKET) {
+      connectBackendSocket()
+        .then((res) => sendResponse(createSuccessResponse(res)))
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Socket connect failed.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.BACKEND_DISCONNECT_SOCKET) {
+      disconnectBackendSocket()
+        .then((res) => sendResponse(createSuccessResponse(res)))
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Socket disconnect failed.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.BACKEND_START_SESSION) {
+      startTestSession()
+        .then((res) => sendResponse(createSuccessResponse(res)))
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Start session failed.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.BACKEND_END_SESSION) {
+      endTestSession()
+        .then((res) => sendResponse(createSuccessResponse(res)))
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'End session failed.'))
+        );
       return true;
     }
 
