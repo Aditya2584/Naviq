@@ -13,6 +13,11 @@ import {
   EXECUTION_CONTRACT_VERSION,
   executionActionRequestSchema,
 } from '../utils/executionSchemas.js';
+import { classifyExecutionFailure } from './failureClassifier.js';
+import {
+  RECOVERY_STRATEGIES,
+  decideRecoveryStrategy,
+} from './recoveryPolicyService.js';
 import { logger } from '../utils/logger.js';
 
 function buildAssistantSummary(intent, plan, validation, completeness) {
@@ -78,6 +83,88 @@ export function createAgentOrchestratorService(config, deps = {}) {
 
   const inFlightTasks = new Set();
   const pendingExecutions = new Map(); // correlationId -> { resolve, timer }
+  const pendingObservations = new Map(); // correlationId -> { resolve, timer }
+  const activeLoopTasks = new Set();
+
+  async function observeActivePage(task, timeoutMs = 4000) {
+    if (typeof deps.observePageContext === 'function') {
+      try {
+        return await deps.observePageContext(task);
+      } catch {
+        return null;
+      }
+    }
+    if (!task?.sessionId || !hasSessionClients(task.sessionId)) {
+      return null;
+    }
+
+    const correlationId = `obs-${crypto.randomUUID()}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingObservations.delete(correlationId);
+        resolve(null);
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+
+      pendingObservations.set(correlationId, { resolve, timer });
+      emitTaskEvent(task.sessionId, 'execution:observe-requested', {
+        correlationId,
+        taskId: task.taskId,
+        sessionId: task.sessionId,
+        timestamp: new Date().toISOString(),
+      });
+    });
+  }
+
+  async function handleObserveResult(payload) {
+    const pending = pendingObservations.get(payload.correlationId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingObservations.delete(payload.correlationId);
+      pending.resolve(payload.success ? payload.pageContext ?? null : null);
+    }
+    return { data: { received: true } };
+  }
+
+  function computeExecutionProgress(task, executionStatusOverride = null) {
+    const totalActions = task.validatedActionPlan?.actions?.length || 0;
+    const executed = task.executedActions || [];
+    const completedCount = executed.filter(
+      (a) => a.status === 'SUCCESS' && a.verified
+    ).length;
+    const failedCount = executed.filter(
+      (a) => a.status !== 'SUCCESS' || !a.verified
+    ).length;
+    const currentActionIndex = task.currentActionIndex ?? 0;
+    const pendingCount = Math.max(0, totalActions - completedCount);
+    const executionStatus =
+      executionStatusOverride ||
+      (task.currentState === TASK_LIFECYCLE_STATES.COMPLETED
+        ? 'COMPLETED'
+        : task.currentState === TASK_LIFECYCLE_STATES.FAILED
+          ? 'FAILED'
+          : task.currentState === TASK_LIFECYCLE_STATES.CANCELLED
+            ? 'CANCELLED'
+            : task.currentState === TASK_LIFECYCLE_STATES.AWAITING_APPROVAL
+              ? 'AWAITING_APPROVAL'
+              : task.pauseRequested
+                ? 'PAUSED'
+                : task.currentState === TASK_LIFECYCLE_STATES.EXECUTING ||
+                    task.currentState === TASK_LIFECYCLE_STATES.VERIFYING
+                  ? 'RUNNING'
+                  : 'IDLE');
+
+    return {
+      totalActions,
+      currentActionIndex,
+      completedCount,
+      failedCount,
+      pendingCount,
+      executionStatus,
+      lastVerified:
+        executed.length > 0 ? Boolean(executed[executed.length - 1].verified) : null,
+    };
+  }
 
   function emitForTask(task, eventName, extraPayload = {}) {
     if (!task.sessionId) return;
@@ -552,11 +639,56 @@ export function createAgentOrchestratorService(config, deps = {}) {
 
     // Uncertain or unverified success is never treated as SUCCESS
     const isVerifiedSuccess = record.status === 'SUCCESS' && record.verified === true;
+    const totalActions = verifying.validatedActionPlan?.actions?.length || 0;
 
     if (isVerifiedSuccess) {
+      const wasRecoveringAction = (verifying.recoveryHistory || []).some(
+        (r) => r.actionId === record.actionId && r.status === 'ATTEMPTED'
+      );
+      if (wasRecoveringAction) {
+        emitForTask(verifying, 'task:recovery-succeeded', {
+          actionId: record.actionId,
+          strategy: RECOVERY_STRATEGIES.RETRY_ACTION,
+          message: 'Recovery succeeded; continuing the task.',
+        });
+      }
+
       const nextIndex = Math.max(
         (verifying.currentActionIndex || 0) + 1,
-        executedActions.filter((a) => a.status === 'SUCCESS').length
+        executedActions.filter((a) => a.status === 'SUCCESS' && a.verified).length
+      );
+      const allCompleted = totalActions > 0 && nextIndex >= totalActions;
+
+      if (allCompleted) {
+        const progress = computeExecutionProgress(
+          { ...verifying, currentActionIndex: nextIndex },
+          'COMPLETED'
+        );
+        const completed = await persistTransition(
+          verifying,
+          TASK_LIFECYCLE_STATES.COMPLETED,
+          `All ${totalActions} planned browser action(s) executed and verified.`,
+          {
+            currentActionIndex: nextIndex,
+            pauseRequested: false,
+            executionProgress: progress,
+            assistantMessage: `Completed all ${totalActions} action(s) for "${verifying.intentUnderstanding?.goal || verifying.originalInstruction}".`,
+          }
+        );
+        emitForTask(completed, 'execution:progress', { executionProgress: progress });
+        emitForTask(completed, 'task:completed', {
+          executionProgress: progress,
+          executedActions: completed.executedActions,
+          assistantMessage: completed.assistantMessage,
+        });
+        settlePendingExecution(outcome.correlationId, completed);
+        return completed;
+      }
+
+      const nextExecStatus = verifying.pauseRequested ? 'PAUSED' : 'IDLE';
+      const progress = computeExecutionProgress(
+        { ...verifying, currentActionIndex: nextIndex },
+        nextExecStatus
       );
       const ready = await persistTransition(
         verifying,
@@ -564,26 +696,269 @@ export function createAgentOrchestratorService(config, deps = {}) {
         `Action "${record.actionId}" succeeded and verified. Task ready for next controlled step.`,
         {
           currentActionIndex: nextIndex,
+          executionProgress: progress,
           assistantMessage: `Executed step ${record.stepNumber} (${record.actionType || record.actionId}) successfully.`,
         }
       );
+      emitForTask(ready, 'execution:progress', { executionProgress: progress });
       settlePendingExecution(outcome.correlationId, ready);
       return ready;
     }
 
     const effectiveStatus =
       record.status === 'SUCCESS' && !record.verified ? 'UNKNOWN' : record.status;
-    const errMsg =
-      record.error?.message ||
-      `Action "${record.actionId}" finished with status ${effectiveStatus}.`;
-    const failed = await failTaskSafely(
+    const failedAction =
+      (verifying.validatedActionPlan?.actions || []).find(
+        (a) => a.actionId === record.actionId
+      ) || null;
+    const classification = classifyExecutionFailure({
+      action: failedAction,
+      status: effectiveStatus,
+      error: record.error,
+      verified: record.verified,
+    });
+    const recoveryStats = verifying.recoveryStats || {
+      replanCount: 0,
+      retriesByAction: {},
+    };
+    const decision = outcome.allowRecovery
+      ? decideRecoveryStrategy({
+          classification,
+          action: failedAction,
+          recoveryStats,
+        })
+      : {
+          strategy: RECOVERY_STRATEGIES.TERMINATE_FAILED,
+          refreshObservation: false,
+          reason: classification.message,
+          userMessage: classification.message,
+        };
+
+    if (decision.strategy === RECOVERY_STRATEGIES.TERMINATE_FAILED) {
+      const errMsg = record.error?.message || decision.userMessage;
+      const failProgress = computeExecutionProgress(verifying, 'FAILED');
+      const failed = await failTaskSafely(
+        verifying,
+        record.error?.code || classification.code || `EXECUTION_${effectiveStatus}`,
+        errMsg,
+        {
+          assistantMessage: errMsg,
+          executionProgress: failProgress,
+          recoveryHistory: [
+            ...(verifying.recoveryHistory || []),
+            {
+              actionId: record.actionId,
+              category: classification.category,
+              strategy: RECOVERY_STRATEGIES.TERMINATE_FAILED,
+              status: 'FAILED',
+              reason: decision.reason,
+              timestamp: new Date().toISOString(),
+            },
+          ],
+        }
+      );
+      emitForTask(failed, 'task:recovery-failed', {
+        actionId: record.actionId,
+        category: classification.category,
+        reason: decision.reason,
+        requiresUserIntervention: false,
+        message: decision.userMessage,
+      });
+      emitForTask(failed, 'execution:progress', { executionProgress: failProgress });
+      settlePendingExecution(outcome.correlationId, failed);
+      return failed;
+    }
+
+    // Enter RECOVERING state
+    let recovering = await persistTransition(
       verifying,
-      record.error?.code || `EXECUTION_${effectiveStatus}`,
-      errMsg,
-      { assistantMessage: errMsg }
+      TASK_LIFECYCLE_STATES.RECOVERING,
+      decision.reason,
+      {
+        assistantMessage: decision.userMessage,
+      }
     );
-    settlePendingExecution(outcome.correlationId, failed);
-    return failed;
+    emitForTask(recovering, 'task:recovery-started', {
+      actionId: record.actionId,
+      category: classification.category,
+      strategy: decision.strategy,
+      message: decision.userMessage,
+    });
+
+    const freshPageContext = decision.refreshObservation
+      ? await observeActivePage(recovering)
+      : null;
+
+    if (decision.strategy === RECOVERY_STRATEGIES.REQUEST_CLARIFICATION) {
+      const question = `Multiple targets matched step ${record.stepNumber} ("${failedAction?.description || record.actionId}"). Please clarify which element to interact with.`;
+      const prevIntent = recovering.intentUnderstanding || {};
+      const updatedIntent = {
+        ...prevIntent,
+        status: 'NEEDS_CLARIFICATION',
+        clarificationQuestions: [question],
+      };
+      const recEntry = {
+        actionId: record.actionId,
+        category: classification.category,
+        strategy: RECOVERY_STRATEGIES.REQUEST_CLARIFICATION,
+        status: 'USER_INTERVENTION_REQUIRED',
+        reason: decision.reason,
+        timestamp: new Date().toISOString(),
+      };
+      const clarifying = await persistTransition(
+        recovering,
+        TASK_LIFECYCLE_STATES.NEEDS_CLARIFICATION,
+        decision.reason,
+        {
+          intentUnderstanding: updatedIntent,
+          recoveryHistory: [...(recovering.recoveryHistory || []), recEntry],
+          assistantMessage: decision.userMessage,
+        }
+      );
+      emitForTask(clarifying, 'task:clarification-required', {
+        clarificationQuestions: [question],
+        assistantMessage: decision.userMessage,
+      });
+      emitForTask(clarifying, 'task:recovery-failed', {
+        actionId: record.actionId,
+        category: classification.category,
+        reason: decision.reason,
+        requiresUserIntervention: true,
+        message: decision.userMessage,
+      });
+      settlePendingExecution(outcome.correlationId, clarifying);
+      return clarifying;
+    }
+
+    if (decision.strategy === RECOVERY_STRATEGIES.REQUIRE_APPROVAL) {
+      const recEntry = {
+        actionId: record.actionId,
+        category: classification.category,
+        strategy: RECOVERY_STRATEGIES.REQUIRE_APPROVAL,
+        status: 'USER_INTERVENTION_REQUIRED',
+        reason: decision.reason,
+        timestamp: new Date().toISOString(),
+      };
+      const awaiting = await persistTransition(
+        recovering,
+        TASK_LIFECYCLE_STATES.AWAITING_APPROVAL,
+        decision.reason,
+        {
+          approvalStatus: 'PENDING',
+          recoveryHistory: [...(recovering.recoveryHistory || []), recEntry],
+          assistantMessage: decision.userMessage,
+        }
+      );
+      emitForTask(awaiting, 'task:approval-required', {
+        approvalRequirements: awaiting.riskAssessment?.approvalRequirements || null,
+        assistantMessage: decision.userMessage,
+      });
+      emitForTask(awaiting, 'task:recovery-failed', {
+        actionId: record.actionId,
+        category: classification.category,
+        reason: decision.reason,
+        requiresUserIntervention: true,
+        message: decision.userMessage,
+      });
+      settlePendingExecution(outcome.correlationId, awaiting);
+      return awaiting;
+    }
+
+    if (decision.strategy === RECOVERY_STRATEGIES.RETRY_ACTION) {
+      const nextRetries = {
+        ...(recoveryStats.retriesByAction || {}),
+        [record.actionId]: ((recoveryStats.retriesByAction || {})[record.actionId] || 0) + 1,
+      };
+      const nextStats = { ...recoveryStats, retriesByAction: nextRetries };
+      const recEntry = {
+        actionId: record.actionId,
+        category: classification.category,
+        strategy: RECOVERY_STRATEGIES.RETRY_ACTION,
+        status: 'ATTEMPTED',
+        attemptNumber: nextRetries[record.actionId],
+        reason: decision.reason,
+        timestamp: new Date().toISOString(),
+      };
+      const retryProgress = computeExecutionProgress(recovering, 'RECOVERING');
+      const readyRetry = await persistTransition(
+        recovering,
+        TASK_LIFECYCLE_STATES.READY_FOR_EXECUTION,
+        'Target refreshed; retrying failed action once.',
+        {
+          recoveryStats: nextStats,
+          recoveryHistory: [...(recovering.recoveryHistory || []), recEntry],
+          executionProgress: retryProgress,
+          assistantMessage: 'Target refreshed; retrying the action.',
+        }
+      );
+      emitForTask(readyRetry, 'task:recovery-attempted', {
+        actionId: record.actionId,
+        strategy: RECOVERY_STRATEGIES.RETRY_ACTION,
+        attemptNumber: nextRetries[record.actionId],
+        message: 'Target refreshed; retrying the action.',
+      });
+      settlePendingExecution(outcome.correlationId, readyRetry);
+      return readyRetry;
+    }
+
+    // RECOVERY_STRATEGIES.REPLAN_TASK (max 1 per task)
+    const nextStats = {
+      ...recoveryStats,
+      replanCount: (recoveryStats.replanCount || 0) + 1,
+    };
+    const recEntry = {
+      actionId: record.actionId,
+      category: classification.category,
+      strategy: RECOVERY_STRATEGIES.REPLAN_TASK,
+      status: 'ATTEMPTED',
+      attemptNumber: nextStats.replanCount,
+      reason: decision.reason,
+      timestamp: new Date().toISOString(),
+    };
+    emitForTask(recovering, 'task:recovery-attempted', {
+      actionId: record.actionId,
+      strategy: RECOVERY_STRATEGIES.REPLAN_TASK,
+      attemptNumber: nextStats.replanCount,
+      message: 'Refreshing context and replanning remaining steps.',
+    });
+
+    try {
+      const replannedTask = await runPlanningAndValidation(
+        {
+          ...recovering,
+          currentActionIndex: 0,
+          executedActions: [],
+          recoveryStats: nextStats,
+          recoveryHistory: [...(recovering.recoveryHistory || []), recEntry],
+        },
+        recovering.intentUnderstanding,
+        freshPageContext
+      );
+      if (replannedTask.currentState === TASK_LIFECYCLE_STATES.READY_FOR_EXECUTION) {
+        emitForTask(replannedTask, 'task:recovery-succeeded', {
+          actionId: record.actionId,
+          strategy: RECOVERY_STRATEGIES.REPLAN_TASK,
+          message: 'Recovery replanning succeeded; continuing the task.',
+        });
+      }
+      settlePendingExecution(outcome.correlationId, replannedTask);
+      return replannedTask;
+    } catch (replanErr) {
+      const failed = await failTaskSafely(
+        recovering,
+        replanErr?.code || 'RECOVERY_REPLAN_FAILED',
+        replanErr?.message || 'Recovery replanning failed.'
+      );
+      emitForTask(failed, 'task:recovery-failed', {
+        actionId: record.actionId,
+        category: classification.category,
+        reason: 'Recovery replanning failed.',
+        requiresUserIntervention: false,
+        message: failed.error?.message || 'Recovery replanning failed.',
+      });
+      settlePendingExecution(outcome.correlationId, failed);
+      return failed;
+    }
   }
 
   async function dispatchNextAction({
@@ -591,6 +966,7 @@ export function createAgentOrchestratorService(config, deps = {}) {
     sessionId = null,
     actionId = null,
     timeoutMs = 15000,
+    allowRecovery = false,
   }) {
     const existing = await taskRepository.findByTaskId(taskId);
     if (!existing) {
@@ -672,7 +1048,7 @@ export function createAgentOrchestratorService(config, deps = {}) {
 
     if (
       (existing.executedActions || []).some(
-        (a) => a.actionId === targetAction.actionId && a.status === 'SUCCESS'
+        (a) => a.actionId === targetAction.actionId && a.status === 'SUCCESS' && a.verified
       )
     ) {
       throw new AiServiceError(
@@ -735,6 +1111,7 @@ export function createAgentOrchestratorService(config, deps = {}) {
           actionId: targetAction.actionId,
           stepNumber: targetAction.stepNumber,
           actionType: targetAction.actionType,
+          allowRecovery,
           dispatchedAt: dispatchPayload.timestamp,
           expiresAt: dispatchPayload.expiresAt,
         },
@@ -759,6 +1136,7 @@ export function createAgentOrchestratorService(config, deps = {}) {
               actionType: targetAction.actionType,
               status: 'TIMEOUT',
               verified: false,
+              allowRecovery,
               durationMs: timeoutMs,
               error: {
                 code: 'EXECUTION_TIMEOUT',
@@ -849,8 +1227,228 @@ export function createAgentOrchestratorService(config, deps = {}) {
       throw new AiServiceError(409, 'PLAN_HASH_MISMATCH', 'Execution result planHash/planId mismatch.');
     }
 
-    const finalized = await finalizeActionOutcome(task, payload);
+    const finalized = await finalizeActionOutcome(task, {
+      ...payload,
+      allowRecovery: Boolean(task.activeExecution?.allowRecovery),
+    });
     return { data: finalized };
+  }
+
+  async function runSequentialExecution({
+    taskId,
+    sessionId = null,
+    perActionTimeoutMs = 15000,
+  }) {
+    if (activeLoopTasks.has(taskId)) {
+      throw new AiServiceError(
+        409,
+        'EXECUTION_IN_PROGRESS',
+        'Sequential execution loop is already running for this task.'
+      );
+    }
+
+    const initial = await taskRepository.findByTaskId(taskId);
+    if (!initial) {
+      throw new AiServiceError(404, 'TASK_NOT_FOUND', `Task "${taskId}" was not found.`);
+    }
+    assertSessionAccess(initial, sessionId);
+
+    const effectiveSessionId = initial.sessionId || sessionId;
+    if (!effectiveSessionId) {
+      throw new AiServiceError(
+        400,
+        'SESSION_REQUIRED',
+        'An active extension sessionId is required for sequential execution.'
+      );
+    }
+    if (!hasSessionClients(effectiveSessionId)) {
+      throw new AiServiceError(
+        503,
+        'EXTENSION_DISCONNECTED',
+        'Chrome extension is not connected to the active session.'
+      );
+    }
+    if (initial.currentState !== TASK_LIFECYCLE_STATES.READY_FOR_EXECUTION) {
+      applyStateTransition(
+        initial,
+        TASK_LIFECYCLE_STATES.EXECUTING,
+        'Task is not ready for sequential execution.'
+      );
+    }
+
+    activeLoopTasks.add(taskId);
+    try {
+      while (true) {
+        const latest = await taskRepository.findByTaskId(taskId);
+        if (!latest || isTerminalState(latest.currentState)) {
+          break;
+        }
+
+        if (latest.pauseRequested) {
+          const pausedProgress = computeExecutionProgress(latest, 'PAUSED');
+          const paused = await taskRepository.save({
+            ...latest,
+            pauseRequested: false,
+            executionProgress: pausedProgress,
+            assistantMessage: 'Execution paused cleanly. Ready to resume.',
+          });
+          emitForTask(paused, 'execution:progress', { executionProgress: pausedProgress });
+          emitForTask(paused, 'task:state-changed', {
+            executionProgress: pausedProgress,
+          });
+          break;
+        }
+
+        const actions = latest.validatedActionPlan?.actions || [];
+        const idx = latest.currentActionIndex || 0;
+        if (idx >= actions.length) {
+          break;
+        }
+
+        const nextAction = actions[idx];
+        const planHash = latest.riskAssessment?.integrity?.hash;
+        const needsApproval =
+          Boolean(nextAction.requiresApproval) ||
+          nextAction.riskLevel === 'HIGH' ||
+          nextAction.riskLevel === 'CRITICAL';
+        if (needsApproval) {
+          const approved =
+            latest.approvalStatus === 'APPROVED' &&
+            latest.approvalRecord?.approvedPlanHash === planHash &&
+            Array.isArray(latest.approvalRecord?.approvedActionIds) &&
+            latest.approvalRecord.approvedActionIds.includes(nextAction.actionId);
+
+          if (!approved) {
+            const approvalProgress = computeExecutionProgress(
+              latest,
+              'AWAITING_APPROVAL'
+            );
+            const awaiting = await persistTransition(
+              latest,
+              TASK_LIFECYCLE_STATES.AWAITING_APPROVAL,
+              `Step ${nextAction.stepNumber} (${nextAction.riskLevel}) requires explicit user approval.`,
+              {
+                approvalStatus: 'PENDING',
+                executionProgress: approvalProgress,
+                assistantMessage: `Paused before step ${nextAction.stepNumber}: explicit approval required.`,
+              }
+            );
+            emitForTask(awaiting, 'execution:progress', {
+              executionProgress: approvalProgress,
+            });
+            emitForTask(awaiting, 'task:approval-required', {
+              approvalRequirements: latest.riskAssessment?.approvalRequirements || null,
+              assistantMessage: awaiting.assistantMessage,
+            });
+            break;
+          }
+        }
+
+        const runningProgress = computeExecutionProgress(latest, 'RUNNING');
+        emitForTask(latest, 'execution:progress', {
+          executionProgress: runningProgress,
+        });
+
+        const stepResult = await dispatchNextAction({
+          taskId,
+          sessionId: effectiveSessionId,
+          timeoutMs: perActionTimeoutMs,
+          allowRecovery: true,
+        });
+
+        const afterStep = stepResult.data;
+        if (
+          !afterStep ||
+          afterStep.currentState !== TASK_LIFECYCLE_STATES.READY_FOR_EXECUTION
+        ) {
+          break;
+        }
+
+        if (afterStep.pauseRequested) {
+          const pausedProgress = computeExecutionProgress(afterStep, 'PAUSED');
+          const paused = await taskRepository.save({
+            ...afterStep,
+            pauseRequested: false,
+            executionProgress: pausedProgress,
+            assistantMessage: `Paused after step ${afterStep.currentActionIndex} of ${actions.length}.`,
+          });
+          emitForTask(paused, 'execution:progress', { executionProgress: pausedProgress });
+          emitForTask(paused, 'task:state-changed', {
+            executionProgress: pausedProgress,
+          });
+          break;
+        }
+      }
+
+      const finalTask = await taskRepository.findByTaskId(taskId);
+      return { data: finalTask };
+    } finally {
+      activeLoopTasks.delete(taskId);
+    }
+  }
+
+  async function pauseExecution({
+    taskId,
+    sessionId = null,
+    reason = 'Execution paused by user.',
+  }) {
+    const existing = await taskRepository.findByTaskId(taskId);
+    if (!existing) {
+      throw new AiServiceError(404, 'TASK_NOT_FOUND', `Task "${taskId}" was not found.`);
+    }
+    assertSessionAccess(existing, sessionId);
+
+    if (isTerminalState(existing.currentState)) {
+      applyStateTransition(
+        existing,
+        TASK_LIFECYCLE_STATES.READY_FOR_EXECUTION,
+        'Cannot pause a completed, failed, or cancelled task.'
+      );
+    }
+
+    const statusLabel =
+      existing.currentState === TASK_LIFECYCLE_STATES.READY_FOR_EXECUTION
+        ? 'PAUSED'
+        : 'PAUSING';
+    const progress = computeExecutionProgress(existing, statusLabel);
+    const saved = await taskRepository.save({
+      ...existing,
+      pauseRequested: true,
+      executionProgress: progress,
+      assistantMessage: reason,
+    });
+
+    emitForTask(saved, 'execution:progress', { executionProgress: progress });
+    emitForTask(saved, 'task:state-changed', { executionProgress: progress });
+    return { data: saved };
+  }
+
+  async function resumeExecution({
+    taskId,
+    sessionId = null,
+    perActionTimeoutMs = 15000,
+  }) {
+    const existing = await taskRepository.findByTaskId(taskId);
+    if (!existing) {
+      throw new AiServiceError(404, 'TASK_NOT_FOUND', `Task "${taskId}" was not found.`);
+    }
+    assertSessionAccess(existing, sessionId);
+
+    if (existing.currentState !== TASK_LIFECYCLE_STATES.READY_FOR_EXECUTION) {
+      applyStateTransition(
+        existing,
+        TASK_LIFECYCLE_STATES.EXECUTING,
+        'Task cannot be resumed in its current state.'
+      );
+    }
+
+    await taskRepository.save({
+      ...existing,
+      pauseRequested: false,
+      executionProgress: computeExecutionProgress(existing, 'RUNNING'),
+    });
+
+    return runSequentialExecution({ taskId, sessionId, perActionTimeoutMs });
   }
 
   async function getTask(taskId, sessionId = null) {
@@ -884,8 +1482,12 @@ export function createAgentOrchestratorService(config, deps = {}) {
     getTask,
     getTaskStatus,
     dispatchNextAction,
+    runSequentialExecution,
+    pauseExecution,
+    resumeExecution,
     handleExecutionAccepted,
     handleExecutionRejected,
     handleExecutionResult,
+    handleObserveResult,
   };
 }

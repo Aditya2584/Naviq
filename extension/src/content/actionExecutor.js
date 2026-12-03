@@ -499,6 +499,9 @@ export function executeAction(rawAction) {
       durationMs: elapsed(),
       errorCode: mappedStatus,
       errorMessage: resolution.error || 'Unable to resolve target element.',
+      errorDetails: {
+        candidates: resolution.candidates || [],
+      },
     });
   }
 

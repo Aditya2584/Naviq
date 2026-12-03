@@ -6,7 +6,10 @@
 
 import {
   getAccessibleLabel,
+  getElementContext,
   isElementEnabled,
+  isElementInViewport,
+  isElementObscuredInViewport,
   isElementVisible,
   normalizeText,
 } from './domUtils.js';
@@ -219,6 +222,12 @@ export function detectInteractiveElements(customLimits = {}) {
     if (!visible) continue;
 
     const enabled = isElementEnabled(el);
+    const inViewport = isElementInViewport(el);
+    const obscured = inViewport ? isElementObscuredInViewport(el) : false;
+    const context = getElementContext(el);
+    const rawRect = typeof el.getBoundingClientRect === 'function'
+      ? el.getBoundingClientRect()
+      : { left: 0, top: 0, width: 0, height: 0 };
     const visibleText = extractVisibleText(el, category, limits.maxTextLength);
     const accessibleLabel = getAccessibleLabel(el, limits.maxLabelLength);
     const placeholder = normalizeText(
@@ -247,11 +256,22 @@ export function detectInteractiveElements(customLimits = {}) {
       visible,
       enabled,
       disabled: !enabled,
-      interactable: visible && enabled,
+      inViewport,
+      obscured,
+      interactable: visible && enabled && !obscured,
+      boundingRect: {
+        x: Math.round(rawRect.left),
+        y: Math.round(rawRect.top),
+        width: Math.round(rawRect.width),
+        height: Math.round(rawRect.height),
+      },
       required: Boolean(el.required || el.getAttribute('aria-required') === 'true'),
       checked: extractCheckedState(el, category),
       selected: extractSelectedState(el),
-      inForm: Boolean(el.closest('form')),
+      inForm: context.inForm,
+      formId: context.formId,
+      formName: context.formName,
+      containerContext: context.container,
     };
 
     registerElementReference(elementId, el, elementRecord);

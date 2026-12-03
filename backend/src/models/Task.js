@@ -84,6 +84,14 @@ const taskSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    pauseRequested: {
+      type: Boolean,
+      default: false,
+    },
+    executionProgress: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     activeExecution: {
       type: mongoose.Schema.Types.Mixed,
       default: null,
@@ -91,6 +99,14 @@ const taskSchema = new mongoose.Schema(
     executedActions: {
       type: [mongoose.Schema.Types.Mixed],
       default: [],
+    },
+    recoveryHistory: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+    recoveryStats: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({ replanCount: 0, retriesByAction: {} }),
     },
     transitionHistory: {
       type: [transitionRecordSchema],

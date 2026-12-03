@@ -55,6 +55,9 @@ const RISK_BADGES = {
 export default function TaskResultPanel({
   taskState,
   onClarify,
+  onExecuteNext,
+  onPause,
+  onResume,
   onCancel,
   onReset,
 }) {
@@ -95,15 +98,21 @@ export default function TaskResultPanel({
         {!isSubmitting && (
           <div className="flex items-center gap-2 shrink-0">
             {onCancel &&
-              ['NEEDS_CLARIFICATION', 'AWAITING_APPROVAL', 'READY_FOR_EXECUTION'].includes(
-                taskState.status
-              ) && (
+              [
+                'NEEDS_CLARIFICATION',
+                'AWAITING_APPROVAL',
+                'READY_FOR_EXECUTION',
+                'EXECUTING',
+                'VERIFYING',
+              ].includes(taskState.status) && (
                 <button
                   type="button"
                   onClick={onCancel}
                   className="text-[10px] text-rose-400 hover:text-rose-300 cursor-pointer"
                 >
-                  Cancel
+                  {['EXECUTING', 'VERIFYING'].includes(taskState.status)
+                    ? 'Cancel Execution'
+                    : 'Cancel'}
                 </button>
               )}
             <button
@@ -216,6 +225,152 @@ export default function TaskResultPanel({
                 {taskState.plan.expectedFinalOutcome}
               </div>
             )}
+
+            {/* Sequential Agent Execution Panel (Phase 5.2 / 5.3) */}
+            {(() => {
+              const actions = taskState.plan.actions || [];
+              const progress = taskState.executionProgress;
+              const nextIndex =
+                progress?.currentActionIndex ?? taskState.currentActionIndex ?? 0;
+              const completedCount =
+                progress?.completedCount ??
+                (taskState.executedActions || []).filter(
+                  (a) => a.status === 'SUCCESS' && a.verified
+                ).length;
+              const totalCount = progress?.totalActions ?? actions.length;
+              const currentStepDisplay = Math.min(nextIndex + 1, totalCount);
+              const nextAction = actions[nextIndex] || null;
+              const isPaused =
+                progress?.executionStatus === 'PAUSED' &&
+                taskState.status === 'READY_FOR_EXECUTION';
+              const isReadyToExecute =
+                taskState.status === 'READY_FOR_EXECUTION' &&
+                Boolean(nextAction) &&
+                !isPaused;
+              const isExecutingNow = ['EXECUTING', 'VERIFYING'].includes(
+                taskState.status
+              );
+              const lastExec = taskState.lastExecutionResult;
+              const pct =
+                totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+
+              if (
+                !isReadyToExecute &&
+                !isPaused &&
+                !isExecutingNow &&
+                !lastExec &&
+                taskState.status !== 'COMPLETED'
+              ) {
+                return null;
+              }
+
+              return (
+                <div className="rounded-lg border border-indigo-500/25 bg-indigo-500/5 px-2.5 py-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="font-semibold text-indigo-300">
+                      Execution Progress ({completedCount}/{totalCount} verified)
+                    </span>
+                    <span className="font-mono text-[9px] text-zinc-400">
+                      {progress?.executionStatus || taskState.status}
+                    </span>
+                  </div>
+
+                  <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        taskState.status === 'FAILED'
+                          ? 'bg-rose-500'
+                          : taskState.status === 'COMPLETED'
+                            ? 'bg-emerald-500'
+                            : 'bg-indigo-500'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+
+                  {nextAction && (isReadyToExecute || isPaused || isExecutingNow) && (
+                    <p className="text-[10px] text-zinc-300">
+                      <span className="text-zinc-500">
+                        Step {currentStepDisplay} of {totalCount} ({nextAction.actionType}):{' '}
+                      </span>
+                      {nextAction.description}
+                    </p>
+                  )}
+
+                  <div className="flex items-center gap-1.5">
+                    {isReadyToExecute && onExecuteNext && (
+                      <button
+                        type="button"
+                        onClick={onExecuteNext}
+                        className="flex-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-2.5 py-1.5 text-[11px] font-medium text-white cursor-pointer transition-colors"
+                      >
+                        Start Execution ({totalCount} step{totalCount === 1 ? '' : 's'})
+                      </button>
+                    )}
+
+                    {isPaused && onResume && (
+                      <button
+                        type="button"
+                        onClick={onResume}
+                        className="flex-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 text-[11px] font-medium text-white cursor-pointer transition-colors"
+                      >
+                        Resume (Step {currentStepDisplay} of {totalCount})
+                      </button>
+                    )}
+
+                    {isExecutingNow && onPause && (
+                      <button
+                        type="button"
+                        onClick={onPause}
+                        className="flex-1 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 cursor-pointer transition-colors"
+                      >
+                        Pause Execution
+                      </button>
+                    )}
+                  </div>
+
+                  {taskState.recoveryStatus?.message && (
+                    <div
+                      className={`rounded border px-2 py-1 text-[10px] ${
+                        taskState.recoveryStatus.state === 'SUCCEEDED'
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                          : taskState.recoveryStatus.state === 'FAILED'
+                            ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                            : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+                      }`}
+                    >
+                      <span className="font-semibold">Recovery: </span>
+                      {taskState.recoveryStatus.message}
+                    </div>
+                  )}
+
+                  {lastExec && (
+                    <div className="rounded border border-zinc-800 bg-zinc-950/70 px-2 py-1 text-[10px] space-y-0.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-zinc-400">
+                          Last result ({lastExec.actionId}):
+                        </span>
+                        <span
+                          className={`font-mono text-[9px] font-semibold ${
+                            lastExec.status === 'SUCCESS' && lastExec.verified
+                              ? 'text-emerald-400'
+                              : 'text-rose-400'
+                          }`}
+                        >
+                          {lastExec.status}
+                          {lastExec.verified ? ' · VERIFIED' : ' · UNVERIFIED'}
+                        </span>
+                      </div>
+                      {lastExec.error?.message && (
+                        <p className="text-[9px] text-rose-300">
+                          {lastExec.error.message}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {completeness?.summary && (
               <p className="text-[10px] text-zinc-400 leading-relaxed">

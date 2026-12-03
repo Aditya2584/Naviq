@@ -157,6 +157,26 @@ export function submitAiTaskClarification(response, pageContext = null) {
   );
 }
 
+export function executeNextTaskAction(actionId = null) {
+  return sendMessageToBackground(
+    MESSAGE_TYPES.TASK_EXECUTE_NEXT,
+    actionId ? { actionId } : {},
+    25000
+  );
+}
+
+export function executeTaskPlan() {
+  return sendMessageToBackground(MESSAGE_TYPES.TASK_EXECUTE_PLAN, {}, 125000);
+}
+
+export function pauseTaskExecution(reason = 'Execution paused by user.') {
+  return sendMessageToBackground(MESSAGE_TYPES.TASK_PAUSE, { reason }, 15000);
+}
+
+export function resumeTaskExecution() {
+  return sendMessageToBackground(MESSAGE_TYPES.TASK_RESUME, {}, 125000);
+}
+
 export function cancelAiTask(reason = 'Cancelled by user.') {
   return sendMessageToBackground(MESSAGE_TYPES.TASK_CANCEL, { reason });
 }

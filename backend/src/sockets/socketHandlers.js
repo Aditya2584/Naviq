@@ -6,6 +6,7 @@ import {
   validateExecutionAcceptedPayload,
   validateExecutionRejectedPayload,
   validateExecutionResultPayload,
+  validateObserveResultPayload,
   validatePingPayload,
   validateSessionPayload,
   validateTaskCancelSocketPayload,
@@ -370,6 +371,16 @@ export function registerSocketHandlers(socket, config = {}, deps = {}) {
       payload,
       ack,
       (data) => orchestrator.handleExecutionResult(data)
+    )
+  );
+
+  socket.on(SOCKET_EVENTS.EXECUTION_OBSERVE_RESULT, (payload, ack) =>
+    handleTaskSocketEvent(
+      SOCKET_EVENTS.EXECUTION_OBSERVE_RESULT,
+      validateObserveResultPayload,
+      payload,
+      ack,
+      (data) => orchestrator.handleObserveResult(data)
     )
   );
 

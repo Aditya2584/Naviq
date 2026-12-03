@@ -289,3 +289,110 @@ export async function cancelOrchestratedTask(
     error: null,
   };
 }
+
+export async function executeNextOrchestratedAction(
+  { taskId, sessionId = null, actionId = undefined, timeoutMs = 15000 },
+  options = {}
+) {
+  const body = { sessionId, timeoutMs };
+  if (actionId) body.actionId = actionId;
+
+  const res = await requestBackend(`/api/tasks/${encodeURIComponent(taskId)}/execute-next`, {
+    method: 'POST',
+    body,
+    timeoutMs: options.timeoutMs ?? timeoutMs + 5000,
+    ...options,
+  });
+
+  if (!res.success || !res.data?.data) {
+    return {
+      success: false,
+      data: null,
+      error: res.error || 'Failed to execute next action.',
+    };
+  }
+
+  return {
+    success: true,
+    data: res.data.data,
+    error: null,
+  };
+}
+
+export async function executeSequentialOrchestratedPlan(
+  { taskId, sessionId = null, perActionTimeoutMs = 15000 },
+  options = {}
+) {
+  const res = await requestBackend(`/api/tasks/${encodeURIComponent(taskId)}/execute`, {
+    method: 'POST',
+    body: { sessionId, perActionTimeoutMs },
+    timeoutMs: options.timeoutMs ?? 120000,
+    ...options,
+  });
+
+  if (!res.success || !res.data?.data) {
+    return {
+      success: false,
+      data: null,
+      error: res.error || 'Failed to execute task plan.',
+    };
+  }
+
+  return {
+    success: true,
+    data: res.data.data,
+    error: null,
+  };
+}
+
+export async function pauseOrchestratedExecution(
+  { taskId, sessionId = null, reason = 'Execution paused by user.' },
+  options = {}
+) {
+  const res = await requestBackend(`/api/tasks/${encodeURIComponent(taskId)}/pause`, {
+    method: 'POST',
+    body: { sessionId, reason },
+    timeoutMs: options.timeoutMs ?? 15000,
+    ...options,
+  });
+
+  if (!res.success || !res.data?.data) {
+    return {
+      success: false,
+      data: null,
+      error: res.error || 'Failed to pause execution.',
+    };
+  }
+
+  return {
+    success: true,
+    data: res.data.data,
+    error: null,
+  };
+}
+
+export async function resumeOrchestratedExecution(
+  { taskId, sessionId = null, perActionTimeoutMs = 15000 },
+  options = {}
+) {
+  const res = await requestBackend(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
+    method: 'POST',
+    body: { sessionId, perActionTimeoutMs },
+    timeoutMs: options.timeoutMs ?? 120000,
+    ...options,
+  });
+
+  if (!res.success || !res.data?.data) {
+    return {
+      success: false,
+      data: null,
+      error: res.error || 'Failed to resume execution.',
+    };
+  }
+
+  return {
+    success: true,
+    data: res.data.data,
+    error: null,
+  };
+}

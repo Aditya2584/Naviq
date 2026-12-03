@@ -34,6 +34,10 @@ const ALLOWED_TARGET_FIELDS = new Set([
   'category',
   'elementId',
   'selector',
+  'contextDescription',
+  'formId',
+  'formName',
+  'containerRole',
 ]);
 
 const ATTRIBUTE_WEIGHTS = {
@@ -43,6 +47,10 @@ const ATTRIBUTE_WEIGHTS = {
   text: 25,
   placeholder: 25,
   name: 20,
+  contextDescription: 20,
+  formId: 20,
+  formName: 20,
+  containerRole: 15,
   inputType: 15,
   tagName: 10,
   category: 10,
@@ -138,7 +146,53 @@ function hasContradiction(target, candidate) {
     }
   }
 
+  if (target.formId) {
+    if ((candidate.formId || '').toLowerCase() !== target.formId.toLowerCase()) {
+      return true;
+    }
+  }
+
+  if (target.formName) {
+    if ((candidate.formName || '').toLowerCase() !== target.formName.toLowerCase()) {
+      return true;
+    }
+  }
+
   return false;
+}
+
+const CONTEXT_STOPWORDS = new Set([
+  'the', 'a', 'an', 'in', 'on', 'of', 'for', 'to', 'and', 'or',
+  'button', 'input', 'field', 'link', 'form', 'submit', 'click', 'section', 'container', 'page',
+]);
+
+function scoreContextDescription(description, candidate) {
+  if (!description) return 0;
+  const tokens = description
+    .toLowerCase()
+    .split(/[^a-z0-9_-]+/)
+    .filter((t) => t.length >= 2 && !CONTEXT_STOPWORDS.has(t));
+  if (tokens.length === 0) return 0;
+
+  const haystack = [
+    candidate.formId,
+    candidate.formName,
+    candidate.inForm ? 'form' : '',
+    candidate.containerContext?.tag,
+    candidate.containerContext?.role,
+    candidate.containerContext?.label,
+    candidate.aria?.['aria-label'],
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  if (!haystack) return 0;
+  let matched = 0;
+  for (const token of tokens) {
+    if (haystack.includes(token)) matched += 1;
+  }
+  return matched / tokens.length;
 }
 
 function scoreStringMatch(desired, actual) {
@@ -249,11 +303,58 @@ function scoreCandidate(target, candidate) {
     }
   }
 
+  if (target.formId) {
+    maxWeight += ATTRIBUTE_WEIGHTS.formId;
+    if ((candidate.formId || '').toLowerCase() === target.formId.toLowerCase()) {
+      earnedWeight += ATTRIBUTE_WEIGHTS.formId;
+      reasons.push('Form ID match');
+    }
+  }
+
+  if (target.formName) {
+    maxWeight += ATTRIBUTE_WEIGHTS.formName;
+    if ((candidate.formName || '').toLowerCase() === target.formName.toLowerCase()) {
+      earnedWeight += ATTRIBUTE_WEIGHTS.formName;
+      reasons.push('Form name match');
+    }
+  }
+
+  if (target.containerRole) {
+    maxWeight += ATTRIBUTE_WEIGHTS.containerRole;
+    const desiredContainer = target.containerRole.toLowerCase();
+    const candContainerRole = (candidate.containerContext?.role || '').toLowerCase();
+    const candContainerTag = (candidate.containerContext?.tag || '').toLowerCase();
+    if (candContainerRole === desiredContainer || candContainerTag === desiredContainer) {
+      earnedWeight += ATTRIBUTE_WEIGHTS.containerRole;
+      reasons.push('Container role match');
+    }
+  }
+
+  if (target.contextDescription) {
+    const ctxRatio = scoreContextDescription(target.contextDescription, candidate);
+    maxWeight += ATTRIBUTE_WEIGHTS.contextDescription;
+    if (ctxRatio > 0) {
+      earnedWeight += ATTRIBUTE_WEIGHTS.contextDescription * ctxRatio;
+      reasons.push('Grounded context match');
+    }
+  }
+
   if (maxWeight === 0 || reasons.length === 0) {
     return null;
   }
 
-  const confidence = Math.round((earnedWeight / maxWeight) * 100);
+  let confidence = Math.round((earnedWeight / maxWeight) * 100);
+
+  if (candidate.obscured === true) {
+    confidence = Math.max(0, confidence - 25);
+    reasons.push('Penalty: element is obscured by another element');
+  }
+
+  if (candidate.inViewport === false) {
+    confidence = Math.max(0, confidence - 12);
+    reasons.push('Penalty: element is outside viewport');
+  }
+
   return {
     candidate,
     confidence,
@@ -271,6 +372,14 @@ function formatResolvedElement(candidate, confidence, matchingReasons) {
     placeholder: candidate.placeholder,
     inputType: candidate.inputType,
     role: candidate.role,
+    inViewport: candidate.inViewport ?? true,
+    obscured: candidate.obscured ?? false,
+    interactable: candidate.interactable ?? (candidate.visible && candidate.enabled),
+    inForm: candidate.inForm ?? false,
+    formId: candidate.formId || '',
+    formName: candidate.formName || '',
+    containerContext: candidate.containerContext || null,
+    boundingRect: candidate.boundingRect || null,
     confidence,
     matchingReasons,
     selector: candidate.selector,

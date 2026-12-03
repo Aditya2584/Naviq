@@ -29,6 +29,7 @@ export const SOCKET_EVENTS = {
   EXECUTION_ACTION_ACCEPTED: 'execution:action-accepted',
   EXECUTION_ACTION_REJECTED: 'execution:action-rejected',
   EXECUTION_ACTION_RESULT: 'execution:action-result',
+  EXECUTION_OBSERVE_RESULT: 'execution:observe-result',
 
   // Server -> Client
   SERVER_PONG: 'server:pong',
@@ -43,8 +44,14 @@ export const SOCKET_EVENTS = {
   TASK_APPROVAL_REQUIRED: 'task:approval-required',
   TASK_FAILED: 'task:failed',
   TASK_COMPLETED: 'task:completed',
+  TASK_RECOVERY_STARTED: 'task:recovery-started',
+  TASK_RECOVERY_ATTEMPTED: 'task:recovery-attempted',
+  TASK_RECOVERY_SUCCEEDED: 'task:recovery-succeeded',
+  TASK_RECOVERY_FAILED: 'task:recovery-failed',
   EXECUTION_ACTION_REQUESTED: 'execution:action-requested',
   EXECUTION_ACTION_CANCELLED: 'execution:action-cancelled',
+  EXECUTION_PROGRESS: 'execution:progress',
+  EXECUTION_OBSERVE_REQUESTED: 'execution:observe-requested',
 };
 
 export const SOCKET_ERROR_CODES = {
@@ -233,6 +240,30 @@ export function validateExecutionResultPayload(payload) {
     executionActionResultSchema,
     payload,
     'execution:action-result',
+    MAX_EXECUTION_PAYLOAD_BYTES
+  );
+}
+
+const observeResultSocketSchema = z
+  .object({
+    correlationId: safeNonEmptyString({ min: 4, max: 80, field: 'correlationId' }),
+    taskId: safeNonEmptyString({ min: 4, max: 80, field: 'taskId' }),
+    sessionId: sessionIdSchema,
+    success: z.boolean(),
+    pageContext: z.record(z.any()).nullable().optional().default(null),
+    error: safeNonEmptyString({ min: 1, max: 300, field: 'error' })
+      .nullable()
+      .optional()
+      .default(null),
+    timestamp: safeNonEmptyString({ min: 10, max: 40, field: 'timestamp' }),
+  })
+  .strict();
+
+export function validateObserveResultPayload(payload) {
+  return validateWithSchema(
+    observeResultSocketSchema,
+    payload,
+    'execution:observe-result',
     MAX_EXECUTION_PAYLOAD_BYTES
   );
 }

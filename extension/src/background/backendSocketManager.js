@@ -32,6 +32,14 @@ export async function getActiveSessionId() {
   return stored?.sessionId || null;
 }
 
+export function emitSocketEvent(eventName, payload) {
+  if (!socket || !socket.connected) {
+    return false;
+  }
+  socket.emit(eventName, payload);
+  return true;
+}
+
 const state = {
   backendStatus: 'disconnected', // 'connected' | 'disconnected'
   databaseStatus: 'unknown', // 'ready' | 'unavailable' | 'unknown'
@@ -150,6 +158,14 @@ function attachSocketListeners(client) {
     SOCKET_EVENTS.TASK_APPROVAL_REQUIRED,
     SOCKET_EVENTS.TASK_FAILED,
     SOCKET_EVENTS.TASK_COMPLETED,
+    SOCKET_EVENTS.TASK_RECOVERY_STARTED,
+    SOCKET_EVENTS.TASK_RECOVERY_ATTEMPTED,
+    SOCKET_EVENTS.TASK_RECOVERY_SUCCEEDED,
+    SOCKET_EVENTS.TASK_RECOVERY_FAILED,
+    SOCKET_EVENTS.EXECUTION_ACTION_REQUESTED,
+    SOCKET_EVENTS.EXECUTION_ACTION_CANCELLED,
+    SOCKET_EVENTS.EXECUTION_PROGRESS,
+    SOCKET_EVENTS.EXECUTION_OBSERVE_REQUESTED,
   ];
   for (const eventName of taskEvents) {
     client.on(eventName, (payload) => {

@@ -106,5 +106,56 @@ export function createTaskController(config, deps = {}) {
         next(error);
       }
     },
+
+    async executeSequential(req, res, next) {
+      try {
+        const { sessionId, perActionTimeoutMs } = req.body || {};
+        const result = await orchestrator.runSequentialExecution({
+          taskId: req.params.taskId,
+          sessionId,
+          perActionTimeoutMs,
+        });
+        res.status(200).json({
+          success: true,
+          data: result.data,
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    async pauseExecution(req, res, next) {
+      try {
+        const { sessionId, reason } = req.body || {};
+        const result = await orchestrator.pauseExecution({
+          taskId: req.params.taskId,
+          sessionId,
+          reason,
+        });
+        res.status(200).json({
+          success: true,
+          data: result.data,
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    async resumeExecution(req, res, next) {
+      try {
+        const { sessionId, perActionTimeoutMs } = req.body || {};
+        const result = await orchestrator.resumeExecution({
+          taskId: req.params.taskId,
+          sessionId,
+          perActionTimeoutMs,
+        });
+        res.status(200).json({
+          success: true,
+          data: result.data,
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
   };
 }

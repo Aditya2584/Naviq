@@ -53,6 +53,13 @@ const executeNextBodySchema = z
   })
   .strict();
 
+const executeSequentialBodySchema = z
+  .object({
+    sessionId: sessionIdSchema.nullable().optional().default(null),
+    perActionTimeoutMs: z.number().int().min(1000).max(60000).optional(),
+  })
+  .strict();
+
 export function createTaskRouter(config, deps = {}) {
   const router = Router();
   const controller = createTaskController(config, deps);
@@ -112,6 +119,36 @@ export function createTaskRouter(config, deps = {}) {
       body: executeNextBodySchema,
     }),
     controller.executeNextAction
+  );
+
+  router.post(
+    '/:taskId/execute',
+    validateRequest({
+      params: taskIdParamsSchema,
+      query: emptyObjectSchema,
+      body: executeSequentialBodySchema,
+    }),
+    controller.executeSequential
+  );
+
+  router.post(
+    '/:taskId/pause',
+    validateRequest({
+      params: taskIdParamsSchema,
+      query: emptyObjectSchema,
+      body: cancelTaskBodySchema,
+    }),
+    controller.pauseExecution
+  );
+
+  router.post(
+    '/:taskId/resume',
+    validateRequest({
+      params: taskIdParamsSchema,
+      query: emptyObjectSchema,
+      body: executeSequentialBodySchema,
+    }),
+    controller.resumeExecution
   );
 
   return router;

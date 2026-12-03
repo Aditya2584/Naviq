@@ -47,12 +47,126 @@ export function isElementVisible(el) {
     return false;
   }
 
+  if (
+    style.clip === 'rect(0px, 0px, 0px, 0px)' ||
+    style.clipPath === 'inset(50%)'
+  ) {
+    return false;
+  }
+
   const rect = el.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) {
     return false;
   }
 
+  // Common sr-only / visually-hidden 1x1 clipped pattern
+  if (rect.width <= 1 && rect.height <= 1 && style.overflow === 'hidden') {
+    return false;
+  }
+
+  // Check ancestors for opacity: 0 or collapsed overflow: hidden containers
+  let parent = el.parentElement;
+  while (
+    parent &&
+    parent.nodeType === Node.ELEMENT_NODE &&
+    parent !== document.documentElement
+  ) {
+    const parentStyle = window.getComputedStyle(parent);
+    if (
+      parentStyle.display === 'none' ||
+      parentStyle.visibility === 'hidden' ||
+      parseFloat(parentStyle.opacity) === 0
+    ) {
+      return false;
+    }
+    const clipsOverflow =
+      parentStyle.overflow === 'hidden' ||
+      parentStyle.overflowX === 'hidden' ||
+      parentStyle.overflowY === 'hidden';
+    if (clipsOverflow) {
+      const parentRect = parent.getBoundingClientRect();
+      if (parentRect.width <= 0 || parentRect.height <= 0) {
+        return false;
+      }
+    }
+    parent = parent.parentElement;
+  }
+
   return el.getClientRects().length > 0;
+}
+
+export function isElementInViewport(el) {
+  if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
+  const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
+  if (vw <= 0 || vh <= 0) return true;
+  return rect.bottom > 0 && rect.right > 0 && rect.top < vh && rect.left < vw;
+}
+
+export function isElementObscuredInViewport(el) {
+  if (!isElementInViewport(el) || typeof document.elementFromPoint !== 'function') {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
+  const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
+  const centerX = Math.min(Math.max(rect.left + rect.width / 2, 0), Math.max(0, vw - 1));
+  const centerY = Math.min(Math.max(rect.top + rect.height / 2, 0), Math.max(0, vh - 1));
+  const topEl = document.elementFromPoint(centerX, centerY);
+  if (!topEl) return false;
+  if (topEl === el || el.contains(topEl) || topEl.contains(el)) {
+    return false;
+  }
+  if (el.id) {
+    try {
+      if (topEl.closest(`label[for="${CSS.escape(el.id)}"]`)) {
+        return false;
+      }
+    } catch {
+      // Ignore invalid selector
+    }
+  }
+  return true;
+}
+
+export function getElementContext(el) {
+  if (!el || el.nodeType !== Node.ELEMENT_NODE) {
+    return { inForm: false, formId: '', formName: '', container: null };
+  }
+  const form = el.closest('form');
+  const formId = normalizeText(form?.id || '', 80);
+  const formName = normalizeText(form?.getAttribute('name') || '', 80);
+
+  const containerEl = el.closest(
+    'dialog, [role="dialog"], [role="listbox"], [role="menu"], [role="search"], nav, header, footer, aside, main, section, form'
+  );
+  let container = null;
+  if (containerEl) {
+    const cTag = containerEl.tagName.toLowerCase();
+    const cRole = normalizeText(containerEl.getAttribute('role') || '', 40);
+    let cLabel = normalizeText(
+      containerEl.getAttribute('aria-label') || containerEl.getAttribute('name') || '',
+      80
+    );
+    if (!cLabel) {
+      const heading = containerEl.querySelector('h1, h2, h3, legend');
+      cLabel = normalizeText(heading?.innerText || '', 80);
+    }
+    container = {
+      tag: cTag,
+      role: cRole,
+      label: cLabel,
+    };
+  }
+
+  return {
+    inForm: Boolean(form),
+    formId,
+    formName,
+    container,
+  };
 }
 
 /**

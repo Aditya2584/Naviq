@@ -9,6 +9,8 @@ import {
   checkInspectableUrl,
   ensureContentScript,
   releaseTabLock,
+  resolveActiveBrowserTab,
+  waitForTabComplete,
 } from './tabManager.js';
 import { ERROR_CODES, createStructuredError } from '../shared/actionErrors.js';
 
@@ -277,15 +279,16 @@ export async function executeNavigationAction(rawAction) {
     validatedUrl = urlCheck.url;
   }
 
-  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const activeTab = await resolveActiveBrowserTab();
   if (!activeTab || typeof activeTab.id !== 'number' || activeTab.id < 0) {
     return buildNavResult({
       success: false,
       actionId,
       requestId,
-      status: ERROR_CODES.TAB_NOT_FOUND,
+      status: ERROR_CODES.TAB_UNAVAILABLE,
       actionType,
       durationMs: elapsed(),
+      errorCode: ERROR_CODES.TAB_UNAVAILABLE,
       errorMessage: 'No active tab found for navigation.',
     });
   }
@@ -350,40 +353,48 @@ export async function executeNavigationAction(rawAction) {
 
     let currentUrl = navResult.currentUrl || validatedUrl || '';
     try {
-      const updatedTab = await chrome.tabs.get(tabId);
+      const updatedTab = (await waitForTabComplete(tabId)) || (await chrome.tabs.get(tabId));
       if (updatedTab?.url) {
         currentUrl = updatedTab.url;
       }
-    } catch {
+    } catch (tabError) {
+      const errCode = tabError?.code || ERROR_CODES.TAB_UNAVAILABLE;
       return buildNavResult({
         success: false,
         actionId,
         requestId,
-        status: ERROR_CODES.TAB_NOT_FOUND,
+        status: errCode,
         actionType,
         durationMs: elapsed(),
         details: { previousUrl },
-        errorMessage: 'Tab was closed after navigation.',
+        errorCode: errCode,
+        errorMessage: tabError?.message || 'Tab was closed after navigation.',
       });
     }
 
     let contentScriptReady = false;
+    let contentScriptError = null;
     let recoveryAttempted = false;
     let recoverySucceeded = false;
 
-    if (currentUrl && checkInspectableUrl(currentUrl).allowed) {
+    const inspectEligibility = checkInspectableUrl(currentUrl);
+    if (currentUrl && inspectEligibility.allowed) {
       try {
         await ensureContentScript(tabId);
         contentScriptReady = true;
-      } catch {
+      } catch (firstErr) {
         // Max 1 controlled reinjection recovery attempt
         recoveryAttempted = true;
         try {
           await ensureContentScript(tabId);
           contentScriptReady = true;
           recoverySucceeded = true;
-        } catch {
+        } catch (retryErr) {
           contentScriptReady = false;
+          contentScriptError = {
+            code: retryErr?.code || firstErr?.code || ERROR_CODES.CONTENT_SCRIPT_NOT_INJECTED,
+            message: retryErr?.message || firstErr?.message || 'Content script injection failed.',
+          };
         }
       }
     }
@@ -403,6 +414,7 @@ export async function executeNavigationAction(rawAction) {
         currentUrl,
         navigationMode: navResult.navigationMode || actionType,
         contentScriptReady,
+        contentScriptError,
       },
     });
   } finally {

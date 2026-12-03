@@ -25,6 +25,7 @@ import {
 import {
   connectBackendSocket,
   disconnectBackendSocket,
+  emitSocketEvent,
   endTestSession,
   getBackendConnectionSnapshot,
   refreshBackendHealth,
@@ -37,13 +38,36 @@ import {
   getActiveTaskState,
   handleCancelTask,
   handleClarifyTask,
+  handleExecuteNextAction,
+  handleExecutePlan,
+  handlePauseExecution,
+  handleResumeExecution,
   handleSubmitTask,
   handleTaskSocketEvent,
   recoverTaskStateOnStartup,
   resetActiveTaskState,
 } from './taskStateManager.js';
+import {
+  handleExecutionCancelled,
+  handleIncomingExecutionRequest,
+  handleIncomingObserveRequest,
+} from './executionBridge.js';
 
-registerTaskSocketListener(handleTaskSocketEvent);
+registerTaskSocketListener((eventName, payload) => {
+  if (eventName === 'execution:action-requested') {
+    void handleIncomingExecutionRequest(payload, { emitSocket: emitSocketEvent });
+    return;
+  }
+  if (eventName === 'execution:action-cancelled') {
+    handleExecutionCancelled(payload);
+    return;
+  }
+  if (eventName === 'execution:observe-requested') {
+    void handleIncomingObserveRequest(payload, { emitSocket: emitSocketEvent });
+    return;
+  }
+  void handleTaskSocketEvent(eventName, payload);
+});
 
 chrome.runtime.onInstalled.addListener((details) => {
   console.info('[Naviq][SW] Extension installed/updated:', details.reason);
@@ -358,6 +382,86 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         })
         .catch((err) =>
           sendResponse(createErrorResponse(err?.message || 'Clarification failed.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.TASK_EXECUTE_PLAN) {
+      handleExecutePlan()
+        .then((res) => {
+          if (res.success) {
+            sendResponse(createSuccessResponse(res.data));
+          } else {
+            sendResponse({
+              success: false,
+              data: res.data || null,
+              error: res.error || 'Sequential execution failed.',
+            });
+          }
+        })
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Sequential execution failed.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.TASK_PAUSE) {
+      const payload =
+        typeof message.payload === 'object' && message.payload !== null
+          ? message.payload
+          : {};
+      handlePauseExecution({ reason: payload.reason })
+        .then((res) => {
+          if (res.success) {
+            sendResponse(createSuccessResponse(res.data));
+          } else {
+            sendResponse(createErrorResponse(res.error || 'Failed to pause execution.'));
+          }
+        })
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Failed to pause execution.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.TASK_RESUME) {
+      handleResumeExecution()
+        .then((res) => {
+          if (res.success) {
+            sendResponse(createSuccessResponse(res.data));
+          } else {
+            sendResponse({
+              success: false,
+              data: res.data || null,
+              error: res.error || 'Failed to resume execution.',
+            });
+          }
+        })
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Failed to resume execution.'))
+        );
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.TASK_EXECUTE_NEXT) {
+      const payload =
+        typeof message.payload === 'object' && message.payload !== null
+          ? message.payload
+          : {};
+      handleExecuteNextAction({ actionId: payload.actionId ?? null })
+        .then((res) => {
+          if (res.success) {
+            sendResponse(createSuccessResponse(res.data));
+          } else {
+            sendResponse({
+              success: false,
+              data: res.data || null,
+              error: res.error || 'Action execution failed.',
+            });
+          }
+        })
+        .catch((err) =>
+          sendResponse(createErrorResponse(err?.message || 'Action execution failed.'))
         );
       return true;
     }

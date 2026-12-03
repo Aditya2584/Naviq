@@ -22,6 +22,10 @@ import {
   inspectCurrentPage,
   resetAiTaskState,
   cancelAiTask,
+  executeNextTaskAction,
+  executeTaskPlan,
+  pauseTaskExecution,
+  resumeTaskExecution,
   resolveTargetElement,
   startBackendTestSession,
   submitAiTaskClarification,
@@ -196,6 +200,45 @@ export default function Popup() {
       setTaskState(res.data);
     }
     setStatus('ready');
+  };
+
+  const handleExecuteNextAction = async () => {
+    if (isBusyRef.current || isBusy) return;
+    isBusyRef.current = true;
+    setStatus('executing');
+    setFeedback(null);
+    try {
+      const res = await executeTaskPlan();
+      if (res.data) {
+        setTaskState(res.data);
+      }
+      setStatus(res.success ? 'success' : 'error');
+    } finally {
+      isBusyRef.current = false;
+    }
+  };
+
+  const handlePauseExecution = async () => {
+    const res = await pauseTaskExecution('Execution paused by user.');
+    if (res.data) {
+      setTaskState(res.data);
+    }
+  };
+
+  const handleResumeExecution = async () => {
+    if (isBusyRef.current || isBusy) return;
+    isBusyRef.current = true;
+    setStatus('executing');
+    setFeedback(null);
+    try {
+      const res = await resumeTaskExecution();
+      if (res.data) {
+        setTaskState(res.data);
+      }
+      setStatus(res.success ? 'success' : 'error');
+    } finally {
+      isBusyRef.current = false;
+    }
   };
 
   const handleInspectPage = async () => {
@@ -515,6 +558,9 @@ export default function Popup() {
         <TaskResultPanel
           taskState={taskState}
           onClarify={handleClarifyTask}
+          onExecuteNext={handleExecuteNextAction}
+          onPause={handlePauseExecution}
+          onResume={handleResumeExecution}
           onCancel={handleCancelTask}
           onReset={handleResetTask}
         />
