@@ -3,6 +3,10 @@
   "name": "Naviq",
   "version": "0.1.0",
   "description": "Your AI-powered browser assistant for natural-language web workflows.",
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ],
   "action": {
     "default_popup": "index.html",
     "default_title": "Naviq"

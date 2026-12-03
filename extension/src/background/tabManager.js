@@ -1,16 +1,33 @@
 /**
- * Reusable Chrome tab management module for Naviq.
- * Uses chrome.tabs.create, which does not require the broad "tabs" permission.
- * Stateless across service worker restarts; only coalesces concurrent in-flight calls.
+ * Reusable Chrome tab management and active-tab inspection module for Naviq.
+ * Uses chrome.tabs.create, chrome.tabs.query (activeTab), and chrome.scripting.executeScript.
+ * Stateless across service worker restarts.
  */
+
+import { CONTENT_MESSAGE_TYPES } from '../shared/messages.js';
+
+const CONTENT_SCRIPT_FILE = 'content/contentScript.js';
+const TAB_MESSAGE_TIMEOUT_MS = 8000;
+
+const RESTRICTED_PROTOCOLS = new Set([
+  'chrome:',
+  'chrome-extension:',
+  'devtools:',
+  'edge:',
+  'about:',
+  'view-source:',
+  'data:',
+  'javascript:',
+  'file:',
+]);
+
+const RESTRICTED_HOSTS = new Set([
+  'chrome.google.com',
+  'chromewebstore.google.com',
+]);
 
 let inFlightCreation = null;
 
-/**
- * Validates that a URL string is a safe http/https URL.
- * @param {string} rawUrl
- * @returns {string} Normalized URL string
- */
 function validateHttpUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || rawUrl.trim().length === 0) {
     throw new Error('A valid target URL is required.');
@@ -30,15 +47,160 @@ function validateHttpUrl(rawUrl) {
   return parsed.toString();
 }
 
+function checkInspectableUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl.trim().length === 0) {
+    return {
+      allowed: false,
+      reason: 'Cannot inspect this page. Chrome restricts access to internal or special browser pages.',
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return {
+      allowed: false,
+      reason: 'Cannot inspect this page because its URL is not supported.',
+    };
+  }
+
+  if (RESTRICTED_PROTOCOLS.has(parsed.protocol)) {
+    return {
+      allowed: false,
+      reason: `Cannot inspect "${parsed.protocol}//" pages. Chrome restricts extensions on browser-internal pages.`,
+    };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return {
+      allowed: false,
+      reason: 'Only standard http:// and https:// webpages can be inspected.',
+    };
+  }
+
+  if (
+    RESTRICTED_HOSTS.has(parsed.hostname) &&
+    (parsed.hostname === 'chromewebstore.google.com' ||
+      parsed.pathname.startsWith('/webstore'))
+  ) {
+    return {
+      allowed: false,
+      reason: 'Cannot inspect the Chrome Web Store. Extensions are restricted on store pages.',
+    };
+  }
+
+  return { allowed: true };
+}
+
+function sendMessageToTab(tabId, message, timeoutMs = TAB_MESSAGE_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('Timed out waiting for the page to respond.'));
+      }
+    }, timeoutMs);
+
+    try {
+      chrome.tabs.sendMessage(tabId, message, (response) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+          return;
+        }
+
+        resolve(response);
+      });
+    } catch (error) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      }
+    }
+  });
+}
+
 /**
- * Opens a new browser tab at the specified URL.
- * Coalesces concurrent in-flight calls within the same active execution turn
- * without relying on persistent service worker memory.
- *
- * @param {string} rawUrl
- * @param {{ active?: boolean }} [options]
- * @returns {Promise<{ tabId: number, url: string }>}
+ * Ensures the content script is active in the current tab and executes a read-only action.
+ * @param {string} contentMessageType
+ * @param {object} [payload]
+ * @returns {Promise<object>}
  */
+async function runContentScriptAction(contentMessageType, payload = {}) {
+  if (typeof chrome === 'undefined' || !chrome.tabs?.query || !chrome.scripting?.executeScript) {
+    throw new Error('Required Chrome scripting or tabs APIs are unavailable.');
+  }
+
+  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+  if (!activeTab || typeof activeTab.id !== 'number' || activeTab.id < 0) {
+    throw new Error('No active browser tab found to inspect.');
+  }
+
+  const urlCheck = checkInspectableUrl(activeTab.url);
+  if (!urlCheck.allowed) {
+    throw new Error(urlCheck.reason);
+  }
+
+  const tabId = activeTab.id;
+
+  let isInitialized = false;
+  try {
+    const pingResponse = await sendMessageToTab(
+      tabId,
+      { type: CONTENT_MESSAGE_TYPES.PING },
+      1500
+    );
+    isInitialized = Boolean(pingResponse?.success);
+  } catch {
+    isInitialized = false;
+  }
+
+  if (!isInitialized) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: [CONTENT_SCRIPT_FILE],
+      });
+      console.info('[Naviq][TabManager] Injected content script into tab:', tabId);
+    } catch (error) {
+      console.error('[Naviq][TabManager] Content script injection failed:', error);
+      throw new Error(
+        error?.message || 'Unable to inject inspector into this page. Permissions may be restricted.'
+      );
+    }
+  }
+
+  let response;
+  try {
+    response = await sendMessageToTab(tabId, {
+      type: contentMessageType,
+      payload,
+    });
+  } catch (error) {
+    console.error('[Naviq][TabManager] Content script messaging failed:', error);
+    throw new Error(
+      error?.message || 'Lost connection to the page during inspection.'
+    );
+  }
+
+  if (!response || typeof response !== 'object') {
+    throw new Error('Received an invalid response from the page inspector.');
+  }
+
+  if (!response.success || !response.data) {
+    throw new Error(response.error || 'Page inspection failed on the active tab.');
+  }
+
+  return response.data;
+}
+
 export async function openTab(rawUrl, options = {}) {
   if (typeof chrome === 'undefined' || !chrome.tabs?.create) {
     throw new Error('Chrome tabs API is unavailable.');
@@ -78,4 +240,12 @@ export async function openTab(rawUrl, options = {}) {
   })();
 
   return inFlightCreation;
+}
+
+export function inspectActiveTab(limits) {
+  return runContentScriptAction(CONTENT_MESSAGE_TYPES.INSPECT_DOM, { limits });
+}
+
+export function detectInteractiveElementsOnActiveTab(limits) {
+  return runContentScriptAction(CONTENT_MESSAGE_TYPES.DETECT_INTERACTIVE, { limits });
 }

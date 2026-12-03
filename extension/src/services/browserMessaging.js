@@ -1,0 +1,86 @@
+import {
+  DEFAULT_TARGET_URL,
+  MESSAGE_TYPES,
+  createErrorResponse,
+} from '../shared/messages.js';
+
+const DEFAULT_TIMEOUT_MS = 10000;
+
+export function sendMessageToBackground(
+  type,
+  payload = {},
+  timeoutMs = DEFAULT_TIMEOUT_MS
+) {
+  return new Promise((resolve) => {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+      resolve(
+        createErrorResponse('Chrome extension runtime is unavailable in this context.')
+      );
+      return;
+    }
+
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(createErrorResponse('Timed out waiting for background service worker.'));
+      }
+    }, timeoutMs);
+
+    try {
+      chrome.runtime.sendMessage({ type, payload }, (response) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+
+        if (chrome.runtime.lastError) {
+          resolve(
+            createErrorResponse(
+              chrome.runtime.lastError.message || 'Background communication error.'
+            )
+          );
+          return;
+        }
+
+        if (
+          !response ||
+          typeof response !== 'object' ||
+          typeof response.success !== 'boolean'
+        ) {
+          resolve(
+            createErrorResponse(
+              'No valid response received from background service worker.'
+            )
+          );
+          return;
+        }
+
+        resolve(response);
+      });
+    } catch (error) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(
+          createErrorResponse(
+            error?.message || 'Failed to send message to background service worker.'
+          )
+        );
+      }
+    }
+  });
+}
+
+export function openBrowserTab(task, url = DEFAULT_TARGET_URL) {
+  return sendMessageToBackground(MESSAGE_TYPES.OPEN_BROWSER_TAB, { url, task });
+}
+
+export function inspectCurrentPage(limits) {
+  return sendMessageToBackground(MESSAGE_TYPES.INSPECT_ACTIVE_TAB, { limits });
+}
+
+export function detectInteractiveElements(limits) {
+  return sendMessageToBackground(MESSAGE_TYPES.DETECT_INTERACTIVE_ELEMENTS, {
+    limits,
+  });
+}

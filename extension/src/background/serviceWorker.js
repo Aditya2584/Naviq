@@ -9,17 +9,16 @@ import {
   createErrorResponse,
   createSuccessResponse,
 } from '../shared/messages.js';
-import { openTab } from './tabManager.js';
+import {
+  detectInteractiveElementsOnActiveTab,
+  inspectActiveTab,
+  openTab,
+} from './tabManager.js';
 
 chrome.runtime.onInstalled.addListener((details) => {
   console.info('[Naviq][SW] Extension installed/updated:', details.reason);
 });
 
-/**
- * Validates that an incoming runtime message is a well-formed object with a string type.
- * @param {unknown} message
- * @returns {boolean}
- */
 function isValidMessage(message) {
   return (
     typeof message === 'object' &&
@@ -29,11 +28,6 @@ function isValidMessage(message) {
   );
 }
 
-/**
- * Validates the payload for OPEN_BROWSER_TAB requests.
- * @param {unknown} payload
- * @returns {{ url: string, task: string }}
- */
 function parseOpenTabPayload(payload) {
   if (typeof payload !== 'object' || payload === null) {
     throw new Error('Request payload must be an object.');
@@ -50,6 +44,10 @@ function parseOpenTabPayload(payload) {
       : DEFAULT_TARGET_URL;
 
   return { url, task };
+}
+
+function getLimitsFromPayload(payload) {
+  return typeof payload === 'object' && payload !== null ? payload.limits : undefined;
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -84,7 +82,41 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           );
         });
 
-      // Keep the message channel open for the asynchronous response.
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.INSPECT_ACTIVE_TAB) {
+      inspectActiveTab(getLimitsFromPayload(message.payload))
+        .then((inspectionData) => {
+          sendResponse(createSuccessResponse(inspectionData));
+        })
+        .catch((error) => {
+          console.error('[Naviq][SW] Error handling INSPECT_ACTIVE_TAB:', error);
+          sendResponse(
+            createErrorResponse(error?.message || 'Failed to inspect current page.')
+          );
+        });
+
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.DETECT_INTERACTIVE_ELEMENTS) {
+      detectInteractiveElementsOnActiveTab(getLimitsFromPayload(message.payload))
+        .then((detectionData) => {
+          sendResponse(createSuccessResponse(detectionData));
+        })
+        .catch((error) => {
+          console.error(
+            '[Naviq][SW] Error handling DETECT_INTERACTIVE_ELEMENTS:',
+            error
+          );
+          sendResponse(
+            createErrorResponse(
+              error?.message || 'Failed to detect interactive elements.'
+            )
+          );
+        });
+
       return true;
     }
 

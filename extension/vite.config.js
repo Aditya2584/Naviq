@@ -13,11 +13,15 @@ export default defineConfig({
       input: {
         popup: resolve(__dirname, 'index.html'),
         serviceWorker: resolve(__dirname, 'src/background/serviceWorker.js'),
+        contentScript: resolve(__dirname, 'src/content/contentScript.js'),
       },
       output: {
         entryFileNames: (chunkInfo) => {
           if (chunkInfo.name === 'serviceWorker') {
             return 'background/serviceWorker.js';
+          }
+          if (chunkInfo.name === 'contentScript') {
+            return 'content/contentScript.js';
           }
           return 'assets/[name]-[hash].js';
         },

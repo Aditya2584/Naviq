@@ -1,74 +1,55 @@
 import { useRef, useState } from 'react';
 import Header from '../components/Header.jsx';
 import Footer from '../components/Footer.jsx';
+import InspectionSummary from '../components/InspectionSummary.jsx';
+import InteractiveElementsPanel from '../components/InteractiveElementsPanel.jsx';
+import { DEFAULT_TARGET_URL } from '../shared/messages.js';
 import {
-  DEFAULT_TARGET_URL,
-  MESSAGE_TYPES,
-  createErrorResponse,
-} from '../shared/messages.js';
+  detectInteractiveElements,
+  inspectCurrentPage,
+  openBrowserTab,
+} from '../services/browserMessaging.js';
 
-/**
- * Sends a structured message to the Naviq background service worker.
- * Always resolves with the standard { success, data, error } envelope.
- *
- * @param {string} type
- * @param {object} payload
- * @returns {Promise<{ success: boolean, data: object | null, error: string | null }>}
- */
-function sendMessageToBackground(type, payload) {
-  return new Promise((resolve) => {
-    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
-      resolve(
-        createErrorResponse('Chrome extension runtime is unavailable in this context.')
-      );
-      return;
-    }
-
-    try {
-      chrome.runtime.sendMessage({ type, payload }, (response) => {
-        if (chrome.runtime.lastError) {
-          resolve(
-            createErrorResponse(
-              chrome.runtime.lastError.message || 'Background communication error.'
-            )
-          );
-          return;
-        }
-
-        if (
-          !response ||
-          typeof response !== 'object' ||
-          typeof response.success !== 'boolean'
-        ) {
-          resolve(
-            createErrorResponse(
-              'No valid response received from background service worker.'
-            )
-          );
-          return;
-        }
-
-        resolve(response);
-      });
-    } catch (error) {
-      resolve(
-        createErrorResponse(
-          error?.message || 'Failed to send message to background service worker.'
-        )
-      );
-    }
-  });
+function SpinnerIcon() {
+  return (
+    <svg
+      className="w-4 h-4 animate-spin"
+      xmlns="http://www.w3.org/2000/svg"
+      fill="none"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <circle
+        className="opacity-25"
+        cx="12"
+        cy="12"
+        r="10"
+        stroke="currentColor"
+        strokeWidth="3"
+      />
+      <path
+        className="opacity-75"
+        fill="currentColor"
+        d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"
+      />
+    </svg>
+  );
 }
 
 export default function Popup() {
   const [instruction, setInstruction] = useState('');
   const [status, setStatus] = useState('ready');
   const [feedback, setFeedback] = useState(null);
-  const isSubmittingRef = useRef(false);
+  const [inspectionData, setInspectionData] = useState(null);
+  const [interactiveData, setInteractiveData] = useState(null);
+  const isBusyRef = useRef(false);
 
   const trimmedInstruction = instruction.trim();
   const isOpening = status === 'opening';
-  const isButtonDisabled = trimmedInstruction.length === 0 || isOpening;
+  const isInspecting = status === 'inspecting';
+  const isDetecting = status === 'detecting';
+  const isBusy = isOpening || isInspecting || isDetecting;
+  const isStartDisabled = trimmedInstruction.length === 0 || isBusy;
 
   const handleInputChange = (e) => {
     setInstruction(e.target.value);
@@ -79,7 +60,7 @@ export default function Popup() {
   };
 
   const handleStartTask = async () => {
-    if (isSubmittingRef.current || isOpening) return;
+    if (isBusyRef.current || isBusy) return;
 
     if (trimmedInstruction.length === 0) {
       setStatus('error');
@@ -90,18 +71,12 @@ export default function Popup() {
       return;
     }
 
-    isSubmittingRef.current = true;
+    isBusyRef.current = true;
     setStatus('opening');
     setFeedback(null);
 
     try {
-      const response = await sendMessageToBackground(
-        MESSAGE_TYPES.OPEN_BROWSER_TAB,
-        {
-          url: DEFAULT_TARGET_URL,
-          task: trimmedInstruction,
-        }
-      );
+      const response = await openBrowserTab(trimmedInstruction, DEFAULT_TARGET_URL);
 
       if (response.success) {
         setStatus('success');
@@ -117,7 +92,61 @@ export default function Popup() {
         });
       }
     } finally {
-      isSubmittingRef.current = false;
+      isBusyRef.current = false;
+    }
+  };
+
+  const handleInspectPage = async () => {
+    if (isBusyRef.current || isBusy) return;
+
+    isBusyRef.current = true;
+    setStatus('inspecting');
+    setFeedback(null);
+    setInspectionData(null);
+    setInteractiveData(null);
+
+    try {
+      const response = await inspectCurrentPage();
+
+      if (response.success && response.data) {
+        setStatus('success');
+        setInspectionData(response.data);
+      } else {
+        setStatus('error');
+        setFeedback({
+          title: 'Failed to inspect page',
+          detail: response.error || 'Unable to inspect the current page.',
+        });
+      }
+    } finally {
+      isBusyRef.current = false;
+    }
+  };
+
+  const handleDetectInteractive = async () => {
+    if (isBusyRef.current || isBusy) return;
+
+    isBusyRef.current = true;
+    setStatus('detecting');
+    setFeedback(null);
+    setInspectionData(null);
+    setInteractiveData(null);
+
+    try {
+      const response = await detectInteractiveElements();
+
+      if (response.success && response.data) {
+        setStatus('success');
+        setInteractiveData(response.data);
+      } else {
+        setStatus('error');
+        setFeedback({
+          title: 'Failed to detect interactive elements',
+          detail: response.error || 'Unable to scan interactive elements on this page.',
+        });
+      }
+    } finally {
+      isBusyRef.current = false;
     }
   };
 
@@ -134,7 +163,7 @@ export default function Popup() {
         </p>
       </section>
 
-      <section className="mt-4 space-y-3">
+      <section className="mt-4 space-y-2.5">
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <label
@@ -149,10 +178,10 @@ export default function Popup() {
           </div>
           <textarea
             id="task-input"
-            rows={4}
+            rows={3}
             value={instruction}
             onChange={handleInputChange}
-            disabled={isOpening}
+            disabled={isBusy}
             placeholder="e.g. Find the cheapest flight from Bengaluru to Patna..."
             className="w-full rounded-xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 shadow-inner focus:border-indigo-500/80 focus:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 transition-colors resize-none select-text disabled:opacity-60"
           />
@@ -161,32 +190,12 @@ export default function Popup() {
         <button
           type="button"
           onClick={handleStartTask}
-          disabled={isButtonDisabled}
+          disabled={isStartDisabled}
           className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/40 bg-indigo-600 text-white shadow-sm hover:bg-indigo-500 active:bg-indigo-700 active:scale-[0.99] cursor-pointer disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none disabled:cursor-not-allowed disabled:active:scale-100"
         >
           {isOpening ? (
             <>
-              <svg
-                className="w-4 h-4 animate-spin"
-                xmlns="http://www.w3.org/2000/svg"
-                fill="none"
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-              >
-                <circle
-                  className="opacity-25"
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  stroke="currentColor"
-                  strokeWidth="3"
-                />
-                <path
-                  className="opacity-75"
-                  fill="currentColor"
-                  d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"
-                />
-              </svg>
+              <SpinnerIcon />
               Opening browser...
             </>
           ) : (
@@ -209,6 +218,75 @@ export default function Popup() {
           )}
         </button>
 
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={handleInspectPage}
+            disabled={isBusy}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800/80 hover:border-zinc-700 active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-indigo-500/30 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
+          >
+            {isInspecting ? (
+              <>
+                <SpinnerIcon />
+                Inspecting...
+              </>
+            ) : (
+              <>
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="w-3.5 h-3.5 text-indigo-400 shrink-0"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                Inspect Page
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDetectInteractive}
+            disabled={isBusy}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800/80 hover:border-zinc-700 active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-indigo-500/30 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
+          >
+            {isDetecting ? (
+              <>
+                <SpinnerIcon />
+                Detecting...
+              </>
+            ) : (
+              <>
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="w-3.5 h-3.5 text-emerald-400 shrink-0"
+                  aria-hidden="true"
+                >
+                  <rect x="3" y="3" width="7" height="7" rx="1" />
+                  <rect x="14" y="3" width="7" height="7" rx="1" />
+                  <rect x="3" y="14" width="7" height="7" rx="1" />
+                  <path d="M14 17h7" />
+                  <path d="M17.5 13.5v7" />
+                </svg>
+                Interactive Elements
+              </>
+            )}
+          </button>
+        </div>
+
         {feedback && (
           <div
             role="status"
@@ -224,6 +302,9 @@ export default function Popup() {
             )}
           </div>
         )}
+
+        <InspectionSummary data={inspectionData} />
+        <InteractiveElementsPanel data={interactiveData} />
       </section>
 
       <Footer />

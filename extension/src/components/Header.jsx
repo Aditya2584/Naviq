@@ -9,13 +9,23 @@ const STATUS_STYLES = {
     pill: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
     dot: 'bg-indigo-400 animate-pulse',
   },
+  inspecting: {
+    label: 'Inspecting page',
+    pill: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
+    dot: 'bg-indigo-400 animate-pulse',
+  },
+  detecting: {
+    label: 'Detecting elements',
+    pill: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
+    dot: 'bg-indigo-400 animate-pulse',
+  },
   success: {
-    label: 'Browser opened',
+    label: 'Ready',
     pill: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400',
     dot: 'bg-emerald-400',
   },
   error: {
-    label: 'Failed to open',
+    label: 'Attention',
     pill: 'bg-rose-500/10 border-rose-500/25 text-rose-400',
     dot: 'bg-rose-400',
   },
