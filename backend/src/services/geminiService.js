@@ -114,14 +114,30 @@ export function createGeminiService(config, deps = {}) {
     }
 
     try {
-      const response = await Promise.race([
-        client.models.generateContent({
-          model: config.geminiModel,
-          contents: prompt.trim(),
-          config: requestConfig,
-        }),
-        timeoutPromise,
-      ]);
+      let response;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          response = await Promise.race([
+            client.models.generateContent({
+              model: config.geminiModel,
+              contents: prompt.trim(),
+              config: requestConfig,
+            }),
+            timeoutPromise,
+          ]);
+          break;
+        } catch (err) {
+          const isTransient503 =
+            err?.status === 503 ||
+            err?.statusCode === 503 ||
+            /UNAVAILABLE|high demand/i.test(String(err?.message || ''));
+          if (isTransient503 && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+          throw err;
+        }
+      }
 
       const text = typeof response?.text === 'string' ? response.text.trim() : '';
       if (!text) {
@@ -186,12 +202,49 @@ export function createGeminiService(config, deps = {}) {
       );
     }
 
-    const validated = schema.safeParse(parsedJson);
+    let validated = schema.safeParse(parsedJson);
     if (!validated.success) {
+      const issueSummary = validated.error.issues.map((issue) => ({
+        path: issue.path.join('.') || '<root>',
+        code: issue.code,
+        message: issue.message,
+      }));
       logger.warn('Gemini JSON output failed schema validation', {
         model,
         issueCount: validated.error.issues.length,
+        issues: issueSummary.map(({ path, code }) => ({ path, code })),
       });
+
+      // Bounded single-attempt structured-output repair
+      try {
+        const repairPrompt = [
+          'Your previous JSON output failed strict schema validation with these issues:',
+          JSON.stringify(issueSummary),
+          'Fix ONLY the schema structure/types/empty optional fields in the JSON below and return valid JSON matching the exact schema. Omit or set unused optional fields to null instead of empty strings "".',
+          '<PREVIOUS_JSON>',
+          text,
+          '</PREVIOUS_JSON>',
+        ].join('\n');
+
+        const repaired = await callModel({
+          prompt: repairPrompt,
+          systemInstruction,
+          responseMimeType: 'application/json',
+          timeoutMs,
+        });
+        const repairedJson = JSON.parse(repaired.text);
+        const revalidated = schema.safeParse(repairedJson);
+        if (revalidated.success) {
+          logger.info('Gemini structured output repaired on retry', { model: repaired.model });
+          return {
+            data: revalidated.data,
+            model: repaired.model,
+          };
+        }
+      } catch {
+        // Fall through to strict AI_INVALID_STRUCTURED_OUTPUT error
+      }
+
       throw new AiServiceError(
         502,
         'AI_INVALID_STRUCTURED_OUTPUT',

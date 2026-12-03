@@ -161,3 +161,111 @@ test('taskStateManager rejects empty input, guards duplicate submissions, persis
   assert.equal(recovered.status, TASK_STATES.FAILED);
   assert.match(recovered.error, /service worker restarted/);
 });
+
+test('taskStateManager preserves taskId, originalInstruction, entities, and clarificationUpdates across multiple clarification turns', async () => {
+  const storage = createMockStorage();
+  await resetActiveTaskState(storage);
+
+  const clarifyPayloads = [];
+  await handleSubmitTask(
+    { instruction: 'Find a flight to Delhi.' },
+    {
+      storage,
+      submitAiTask: async ({ taskId }) => ({
+        success: true,
+        data: {
+          taskId,
+          status: TASK_STATES.NEEDS_CLARIFICATION,
+          assistantMessage: 'Please specify origin.',
+          intent: {
+            originalInstruction: 'Find a flight to Delhi.',
+            goal: 'Find a flight to Delhi',
+            category: 'BOOKING',
+            confidence: 0.8,
+            entities: [{ name: 'destination', value: 'Delhi', confidence: 1 }],
+            constraints: [],
+            missingInformation: [
+              { field: 'origin', reason: 'Required', blocksPlanning: true, optional: false },
+              { field: 'date', reason: 'Required', blocksPlanning: true, optional: false },
+            ],
+            ambiguities: [],
+            clarificationUpdates: [],
+            status: 'NEEDS_CLARIFICATION',
+            clarificationQuestions: ['Please specify origin.', 'Please specify date.'],
+            unsupportedReason: null,
+          },
+          clarificationQuestions: ['Please specify origin.', 'Please specify date.'],
+        },
+      }),
+    }
+  );
+
+  const turn2 = await handleClarifyTask(
+    { response: 'From Bengaluru' },
+    {
+      storage,
+      clarifyAiTask: async (payload) => {
+        clarifyPayloads.push(payload);
+        return {
+          success: true,
+          data: {
+            taskId: payload.taskId,
+            status: TASK_STATES.NEEDS_CLARIFICATION,
+            assistantMessage: 'Please specify date.',
+            intent: {
+              ...payload.intent,
+              entities: [
+                ...payload.intent.entities,
+                { name: 'origin', value: 'Bengaluru', confidence: 1 },
+              ],
+              clarificationUpdates: ['From Bengaluru'],
+              clarificationQuestions: ['Please specify date.'],
+            },
+            clarificationQuestions: ['Please specify date.'],
+          },
+        };
+      },
+    }
+  );
+  assert.equal(turn2.success, true);
+  assert.equal(turn2.data.status, TASK_STATES.NEEDS_CLARIFICATION);
+
+  const turn3 = await handleClarifyTask(
+    { response: 'On December 15' },
+    {
+      storage,
+      clarifyAiTask: async (payload) => {
+        clarifyPayloads.push(payload);
+        return {
+          success: true,
+          data: {
+            taskId: payload.taskId,
+            status: TASK_STATES.COMPLETED,
+            assistantMessage: 'Plan ready.',
+            intent: {
+              ...payload.intent,
+              status: 'READY',
+              entities: [
+                ...payload.intent.entities,
+                { name: 'date', value: 'December 15', confidence: 0.95 },
+              ],
+              clarificationUpdates: ['From Bengaluru', 'On December 15'],
+              clarificationQuestions: [],
+            },
+            clarificationQuestions: [],
+            plan: { totalActions: 1, actions: [] },
+          },
+        };
+      },
+    }
+  );
+
+  assert.equal(turn3.success, true);
+  assert.equal(turn3.data.status, TASK_STATES.COMPLETED);
+  assert.equal(clarifyPayloads.length, 2);
+  assert.equal(clarifyPayloads[0].taskId, clarifyPayloads[1].taskId);
+  assert.equal(clarifyPayloads[1].intent.originalInstruction, 'Find a flight to Delhi.');
+  assert.deepEqual(clarifyPayloads[1].intent.clarificationUpdates, ['From Bengaluru']);
+  assert.deepEqual(clarifyPayloads[1].intent.clarificationQuestions, ['Please specify date.']);
+  assert.equal(turn3.data.intent.entities.length, 3);
+});

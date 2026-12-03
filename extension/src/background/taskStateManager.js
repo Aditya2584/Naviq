@@ -14,6 +14,7 @@ export const TASK_STATES = {
   SUBMITTING: 'SUBMITTING',
   NEEDS_CLARIFICATION: 'NEEDS_CLARIFICATION',
   AWAITING_APPROVAL: 'AWAITING_APPROVAL',
+  INCOMPLETE: 'INCOMPLETE',
   COMPLETED: 'COMPLETED',
   FAILED: 'FAILED',
 };
@@ -27,6 +28,7 @@ const EMPTY_TASK_STATE = {
   clarificationQuestions: [],
   plan: null,
   validation: null,
+  completeness: null,
   meta: null,
   error: null,
   updatedAt: null,
@@ -187,6 +189,7 @@ export async function handleSubmitTask(
         clarificationQuestions: result.clarificationQuestions || [],
         plan: result.plan || null,
         validation: result.validation || null,
+        completeness: result.completeness || result.validation?.completeness || null,
         meta: apiRes.meta || null,
         error:
           result.status === TASK_STATES.FAILED
@@ -280,6 +283,7 @@ export async function handleClarifyTask(
         clarificationQuestions: result.clarificationQuestions || [],
         plan: result.plan || null,
         validation: result.validation || null,
+        completeness: result.completeness || result.validation?.completeness || null,
         meta: apiRes.meta || null,
         error:
           result.status === TASK_STATES.FAILED

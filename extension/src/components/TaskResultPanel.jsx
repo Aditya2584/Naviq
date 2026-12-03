@@ -4,9 +4,40 @@ const TASK_STATUS_BADGES = {
   SUBMITTING: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300',
   NEEDS_CLARIFICATION: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
   AWAITING_APPROVAL: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
+  INCOMPLETE: 'bg-orange-500/10 border-orange-500/25 text-orange-300',
   COMPLETED: 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300',
   FAILED: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
 };
+
+const COMPLETENESS_BADGES = {
+  VALID_COMPLETE: 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300',
+  VALID_WITH_LIMITATIONS: 'bg-sky-500/10 border-sky-500/25 text-sky-300',
+  INCOMPLETE: 'bg-orange-500/10 border-orange-500/25 text-orange-300',
+  NEEDS_CLARIFICATION: 'bg-amber-500/10 border-amber-500/25 text-amber-300',
+  INVALID: 'bg-rose-500/10 border-rose-500/25 text-rose-300',
+};
+
+function formatTargetSummary(target) {
+  if (!target || typeof target !== 'object') return null;
+  const parts = [
+    target.accessibleName,
+    target.text,
+    target.placeholder,
+    target.role,
+    target.name,
+    target.contextDescription,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : target.category || null;
+}
+
+function formatInputSummary(input) {
+  if (!input || typeof input !== 'object') return null;
+  const entries = Object.entries(input).filter(
+    ([, val]) => val !== undefined && val !== null && val !== ''
+  );
+  if (entries.length === 0) return null;
+  return entries.map(([k, v]) => `${k}: ${String(v)}`).join(', ');
+}
 
 const RISK_BADGES = {
   LOW: 'text-emerald-400 bg-emerald-500/10',
@@ -126,43 +157,168 @@ export default function TaskResultPanel({
         </div>
       )}
 
-      {taskState.plan && Array.isArray(taskState.plan.actions) && !isSubmitting && (
-        <div className="space-y-1.5 pt-1.5 border-t border-zinc-800/80">
-          <div className="flex items-center justify-between text-[10px] text-zinc-400">
-            <span className="font-medium uppercase tracking-wider">
-              Proposed Plan ({taskState.plan.totalActions} steps · preview only)
-            </span>
-            {taskState.validation?.status && (
-              <span className="font-mono text-zinc-300">
-                {taskState.validation.status}
+      {taskState.plan && Array.isArray(taskState.plan.actions) && !isSubmitting && (() => {
+        const completeness =
+          taskState.completeness || taskState.validation?.completeness || null;
+        const limitations =
+          completeness?.limitations?.length > 0
+            ? completeness.limitations
+            : taskState.plan.limitations || [];
+
+        return (
+          <div className="space-y-2 pt-1.5 border-t border-zinc-800/80">
+            <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-400">
+              <span className="font-medium uppercase tracking-wider">
+                Proposed Plan ({taskState.plan.totalActions} step
+                {taskState.plan.totalActions === 1 ? '' : 's'} · preview only)
               </span>
+              {completeness?.status ? (
+                <span
+                  className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
+                    COMPLETENESS_BADGES[completeness.status] || COMPLETENESS_BADGES.INVALID
+                  }`}
+                >
+                  {completeness.status}
+                </span>
+              ) : (
+                taskState.validation?.status && (
+                  <span className="font-mono text-zinc-300">
+                    {taskState.validation.status}
+                  </span>
+                )
+              )}
+            </div>
+
+            {taskState.plan.expectedFinalOutcome && (
+              <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-2.5 py-1.5 text-[10px] text-zinc-300">
+                <span className="text-zinc-500 font-medium">Expected outcome: </span>
+                {taskState.plan.expectedFinalOutcome}
+              </div>
             )}
-          </div>
-          <ol className="space-y-1 max-h-40 overflow-y-auto pr-0.5">
-            {taskState.plan.actions.map((step) => (
-              <li
-                key={step.actionId}
-                className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] space-y-0.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-zinc-200">
-                    {step.stepNumber}. {step.actionType}
-                  </span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[9px] font-medium ${
-                      RISK_BADGES[step.riskLevel] || RISK_BADGES.LOW
-                    }`}
-                  >
-                    {step.riskLevel}
-                    {step.requiresApproval ? ' · Approval Req' : ''}
-                  </span>
+
+            {completeness?.summary && (
+              <p className="text-[10px] text-zinc-400 leading-relaxed">
+                {completeness.summary}
+              </p>
+            )}
+
+            {limitations.length > 0 && (
+              <div className="rounded-lg border border-sky-500/25 bg-sky-500/10 px-2.5 py-1.5 space-y-1">
+                <p className="text-[10px] font-semibold text-sky-300">
+                  Execution Limitations
+                </p>
+                <ul className="list-disc pl-3.5 space-y-0.5 text-[10px] text-sky-200/90">
+                  {limitations.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {Array.isArray(completeness?.requirementTraceability) &&
+              completeness.requirementTraceability.length > 0 && (
+                <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-2.5 py-1.5 space-y-1">
+                  <p className="text-[10px] font-medium text-zinc-400">
+                    Requirement Traceability ({completeness.requirementTraceability.length})
+                  </p>
+                  <ul className="space-y-0.5 text-[10px]">
+                    {completeness.requirementTraceability.map((req, idx) => (
+                      <li key={idx} className="flex items-center justify-between gap-2">
+                        <span className="truncate text-zinc-300">
+                          {req.name}: {req.originalText || req.value}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] ${
+                            req.status === 'LOST'
+                              ? 'bg-rose-500/15 text-rose-300'
+                              : req.status === 'UNSUPPORTED'
+                                ? 'bg-sky-500/15 text-sky-300'
+                                : req.status === 'REQUIRES_PAGE_OBSERVATION'
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : 'bg-emerald-500/15 text-emerald-300'
+                          }`}
+                        >
+                          {req.status}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-                <p className="text-[10px] text-zinc-400">{step.description}</p>
-              </li>
-            ))}
-          </ol>
-        </div>
-      )}
+              )}
+
+            <ol className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+              {taskState.plan.actions.map((step) => {
+                const targetText = formatTargetSummary(step.target);
+                const inputText = formatInputSummary(step.input);
+
+                return (
+                  <li
+                    key={step.actionId}
+                    className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-2 text-[10px] space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-[11px] text-zinc-200">
+                        {step.stepNumber}. {step.actionType}
+                        <span className="ml-1.5 font-mono text-[9px] text-zinc-500">
+                          [{step.actionId}]
+                        </span>
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[9px] font-medium ${
+                          RISK_BADGES[step.riskLevel] || RISK_BADGES.LOW
+                        }`}
+                      >
+                        {step.riskLevel}
+                        {step.requiresApproval ? ' · Approval Req' : ''}
+                      </span>
+                    </div>
+
+                    <p className="text-zinc-300">{step.description}</p>
+
+                    {targetText && (
+                      <p className="text-zinc-400">
+                        <span className="text-zinc-500">Target: </span>
+                        {targetText}
+                      </p>
+                    )}
+
+                    {inputText && (
+                      <p className="text-zinc-400 font-mono text-[9px] break-all">
+                        <span className="font-sans text-[10px] text-zinc-500">Input: </span>
+                        {inputText}
+                      </p>
+                    )}
+
+                    {Array.isArray(step.preconditions) && step.preconditions.length > 0 && (
+                      <p className="text-zinc-400">
+                        <span className="text-zinc-500">Preconditions: </span>
+                        {step.preconditions.join('; ')}
+                      </p>
+                    )}
+
+                    <p className="text-zinc-400">
+                      <span className="text-zinc-500">Outcome: </span>
+                      {step.expectedOutcome}
+                    </p>
+
+                    <p className="text-zinc-400">
+                      <span className="text-zinc-500">Verify: </span>
+                      {step.verificationRequirement}
+                    </p>
+
+                    {step.requiresApproval && step.approvalReason && (
+                      <p className="text-amber-300/90">
+                        <span className="font-medium">Approval: </span>
+                        {step.approvalReason}
+                      </p>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        );
+      })()}
 
       {taskState.error && !isSubmitting && (
         <p className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">

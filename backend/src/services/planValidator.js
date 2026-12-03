@@ -309,6 +309,8 @@ export function validateAndNormalizePlan(modelPlan, intent) {
     status: planStatus,
     createdAt: new Date().toISOString(),
     explanation: modelPlan.explanation,
+    expectedFinalOutcome: modelPlan.expectedFinalOutcome || intent.goal,
+    limitations: Array.isArray(modelPlan.limitations) ? modelPlan.limitations : [],
     totalActions: normalizedActions.length,
     stoppedAtApprovalBoundary,
     actions: normalizedActions,

@@ -32,38 +32,66 @@ export const PLAN_STATUSES = [
 
 export const RISK_LEVELS = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
 
+export const COMPLETENESS_STATUSES = [
+  'VALID_COMPLETE',
+  'VALID_WITH_LIMITATIONS',
+  'INCOMPLETE',
+  'INVALID',
+  'NEEDS_CLARIFICATION',
+];
+
+function emptyStringToNull(val) {
+  return typeof val === 'string' && val.trim() === '' ? null : val;
+}
+
+function optionalNullableString(maxLen) {
+  return z.preprocess(
+    emptyStringToNull,
+    z.string().trim().min(1).max(maxLen).nullable().optional()
+  );
+}
+
 export const semanticTargetSchema = z
   .object({
-    role: z.string().trim().min(1).max(60).nullable().optional(),
-    tagName: z.string().trim().min(1).max(30).nullable().optional(),
-    accessibleName: z.string().trim().min(1).max(160).nullable().optional(),
-    text: z.string().trim().min(1).max(160).nullable().optional(),
-    placeholder: z.string().trim().min(1).max(160).nullable().optional(),
-    inputType: z.string().trim().min(1).max(40).nullable().optional(),
-    name: z.string().trim().min(1).max(100).nullable().optional(),
-    category: z
-      .enum([
-        'clickable',
-        'text-input',
-        'select',
-        'checkbox',
-        'radio',
-        'other-control',
-      ])
-      .nullable()
-      .optional(),
-    contextDescription: z.string().trim().min(1).max(240).nullable().optional(),
+    role: optionalNullableString(60),
+    tagName: optionalNullableString(30),
+    accessibleName: optionalNullableString(160),
+    text: optionalNullableString(160),
+    placeholder: optionalNullableString(160),
+    inputType: optionalNullableString(40),
+    name: optionalNullableString(100),
+    category: z.preprocess(
+      emptyStringToNull,
+      z
+        .enum([
+          'clickable',
+          'text-input',
+          'select',
+          'checkbox',
+          'radio',
+          'other-control',
+        ])
+        .nullable()
+        .optional()
+    ),
+    contextDescription: optionalNullableString(240),
   })
   .strict();
 
 export const actionInputSchema = z
   .object({
-    text: z.string().max(2000).optional(),
-    url: z.string().trim().min(1).max(2000).optional(),
-    direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
-    amount: z.number().int().min(1).max(10000).optional(),
-    block: z.enum(['start', 'center', 'end', 'nearest']).optional(),
-    bypassCache: z.boolean().optional(),
+    text: z.string().max(2000).nullable().optional(),
+    url: optionalNullableString(2000),
+    direction: z.preprocess(
+      emptyStringToNull,
+      z.enum(['up', 'down', 'top', 'bottom']).nullable().optional()
+    ),
+    amount: z.number().int().min(1).max(10000).nullable().optional(),
+    block: z.preprocess(
+      emptyStringToNull,
+      z.enum(['start', 'center', 'end', 'nearest']).nullable().optional()
+    ),
+    bypassCache: z.boolean().nullable().optional(),
   })
   .strict();
 
@@ -87,7 +115,9 @@ export const plannedActionSchema = z
 
 export const modelPlanOutputSchema = z
   .object({
-    explanation: z.string().trim().min(1).max(500),
+    explanation: z.string().trim().min(1).max(1000),
+    expectedFinalOutcome: z.string().trim().min(1).max(500).nullable().optional().default(null),
+    limitations: z.array(z.string().trim().min(1).max(300)).max(10).default([]),
     planStatusHint: z.enum(['READY', 'NEEDS_CONTEXT']).default('READY'),
     actions: z.array(plannedActionSchema).min(1).max(25),
   })
@@ -99,7 +129,9 @@ export const actionPlanSchema = z
     goal: z.string().trim().min(1).max(300),
     status: z.enum(PLAN_STATUSES),
     createdAt: z.string().trim().min(1),
-    explanation: z.string().trim().min(1).max(500),
+    explanation: z.string().trim().min(1).max(1000),
+    expectedFinalOutcome: z.string().trim().min(1).max(500).nullable().default(null),
+    limitations: z.array(z.string().trim().min(1).max(300)).max(10).default([]),
     totalActions: z.number().int().min(0).max(25),
     stoppedAtApprovalBoundary: z.boolean(),
     actions: z.array(plannedActionSchema).max(25),

@@ -51,7 +51,9 @@ export function evaluateIntentClarification(intentDraft) {
     (item) => !knownKeys.has(normalizeKey(item.field))
   );
 
-  const blockingMissing = filteredMissing.filter((item) => item.blocksPlanning);
+  const blockingMissing = filteredMissing.filter(
+    (item) => item.blocksPlanning && item.source !== 'DISCOVERABLE_FROM_SITE'
+  );
   const ambiguities = intentDraft.ambiguities || [];
 
   let status = 'READY';
@@ -133,6 +135,7 @@ export function mergeClarificationSafely(
     originalInstruction: previousIntent.originalInstruction,
     goal: modelOutput.goal || previousIntent.goal,
     category: modelOutput.category || previousIntent.category,
+    expectedOutcome: modelOutput.expectedOutcome ?? previousIntent.expectedOutcome ?? null,
     confidence: Math.min(1, Math.max(0, Number(modelOutput.confidence) || 0)),
     entities: Array.from(entityMap.values()).slice(0, 30),
     constraints: Array.from(constraintMap.values()).slice(0, 20),

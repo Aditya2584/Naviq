@@ -1,5 +1,6 @@
 import { createIntentService } from './intentService.js';
 import { createActionPlannerService } from './actionPlannerService.js';
+import { logger } from '../utils/logger.js';
 
 function buildAssistantSummary(intent, plan, validation) {
   if (intent.status === 'UNSUPPORTED' || intent.status === 'INVALID') {
@@ -20,8 +21,17 @@ function buildAssistantSummary(intent, plan, validation) {
     );
   }
 
+  const completeness = validation?.completeness;
+  if (completeness?.status === 'INCOMPLETE') {
+    return `Plan for "${intent.goal}" is incomplete (${plan.totalActions} step(s)): ${completeness.summary}`;
+  }
+
   if (validation.status === 'APPROVAL_REQUIRED') {
     return `I understood that you want to ${intent.goal}. A ${plan.totalActions}-step plan was prepared and requires your approval before sensitive actions can proceed.`;
+  }
+
+  if (completeness?.status === 'VALID_WITH_LIMITATIONS') {
+    return `Prepared a ${plan.totalActions}-step plan for "${intent.goal}" with ${completeness.limitations.length} execution limitation(s) noted for review.`;
   }
 
   return `I understood that you want to ${intent.goal}. Prepared a validated ${plan.totalActions}-step plan ready for review.`;
@@ -46,6 +56,7 @@ export function createAiTaskPipelineService(config, deps = {}) {
           clarificationQuestions: [],
           plan: null,
           validation: null,
+          completeness: null,
           assistantMessage: buildAssistantSummary(intent, null, null),
         },
         meta,
@@ -61,6 +72,7 @@ export function createAiTaskPipelineService(config, deps = {}) {
           clarificationQuestions: intent.clarificationQuestions,
           plan: null,
           validation: null,
+          completeness: null,
           assistantMessage: buildAssistantSummary(intent, null, null),
         },
         meta,
@@ -73,12 +85,18 @@ export function createAiTaskPipelineService(config, deps = {}) {
     );
     const plan = planResult.data;
     const validation = planResult.validation;
+    const completeness = planResult.completeness || validation?.completeness || null;
 
     let taskStatus = 'COMPLETED';
-    if (!validation.valid) {
+    if (!validation.valid || completeness?.status === 'INVALID') {
       taskStatus = 'FAILED';
-    } else if (validation.status === 'NEEDS_CLARIFICATION') {
+    } else if (
+      validation.status === 'NEEDS_CLARIFICATION' ||
+      completeness?.status === 'NEEDS_CLARIFICATION'
+    ) {
       taskStatus = 'NEEDS_CLARIFICATION';
+    } else if (completeness?.status === 'INCOMPLETE') {
+      taskStatus = 'INCOMPLETE';
     } else if (validation.status === 'APPROVAL_REQUIRED') {
       taskStatus = 'AWAITING_APPROVAL';
     }
@@ -91,6 +109,7 @@ export function createAiTaskPipelineService(config, deps = {}) {
         clarificationQuestions: [],
         plan,
         validation,
+        completeness,
         assistantMessage: buildAssistantSummary(intent, plan, validation),
       },
       meta: planResult.meta || meta,
@@ -98,6 +117,11 @@ export function createAiTaskPipelineService(config, deps = {}) {
   }
 
   async function submitTask({ taskId, instruction, pageContext = null }) {
+    logger.info('Submitting AI task', {
+      taskId,
+      hasInstruction: Boolean(instruction),
+      hasPageContext: Boolean(pageContext),
+    });
     const intentResult = await intentService.understandIntent(instruction);
     return processIntentToPlan(
       taskId,
@@ -108,6 +132,18 @@ export function createAiTaskPipelineService(config, deps = {}) {
   }
 
   async function clarifyTask({ taskId, intent, response, pageContext = null }) {
+    logger.info('Clarifying AI task', {
+      taskId,
+      hasIntent: Boolean(intent),
+      hasResponse: Boolean(response),
+      hasPageContext: Boolean(pageContext),
+      previousTurnCount: Array.isArray(intent?.clarificationUpdates)
+        ? intent.clarificationUpdates.length
+        : 0,
+      previousQuestionCount: Array.isArray(intent?.clarificationQuestions)
+        ? intent.clarificationQuestions.length
+        : 0,
+    });
     const clarifiedResult = await intentService.clarifyIntent(intent, response);
     return processIntentToPlan(
       taskId,

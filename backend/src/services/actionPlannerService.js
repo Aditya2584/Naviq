@@ -11,6 +11,7 @@ import {
 import { AiServiceError } from './geminiService.js';
 import { validateAndNormalizePlan } from './planValidator.js';
 import { validatePlanSafety } from './planSafetyService.js';
+import { evaluatePlanCompleteness } from './planCompletenessService.js';
 import { createStructuredAiService } from './structuredAiService.js';
 
 /**
@@ -62,29 +63,98 @@ export function createActionPlannerService(config, deps = {}) {
       pageContext = parsedCtx.data;
     }
 
+    const variables = {
+      intentJson: JSON.stringify({
+        originalInstruction: intent.originalInstruction,
+        goal: intent.goal,
+        category: intent.category,
+        expectedOutcome: intent.expectedOutcome ?? null,
+        entities: intent.entities,
+        constraints: intent.constraints,
+        clarificationUpdates: intent.clarificationUpdates,
+      }),
+      pageContextJson: JSON.stringify(pageContext),
+    };
+
     const { data: modelPlan, meta } =
       await structuredAiService.runStructuredPrompt({
         templateId: ACTION_PLANNING_TEMPLATE_ID,
         templateVersion: ACTION_PLANNING_TEMPLATE_VERSION,
-        variables: {
-          intentJson: JSON.stringify({
-            goal: intent.goal,
-            category: intent.category,
-            entities: intent.entities,
-            constraints: intent.constraints,
-            clarificationUpdates: intent.clarificationUpdates,
-          }),
-          pageContextJson: JSON.stringify(pageContext),
-        },
+        variables,
         responseSchema: modelPlanOutputSchema,
       });
 
-    const validatedPlan = validateAndNormalizePlan(modelPlan, intent);
-    const safetyValidation = validatePlanSafety(validatedPlan, { pageContext });
+    let validatedPlan = validateAndNormalizePlan(modelPlan, intent);
+    let safetyValidation = validatePlanSafety(validatedPlan, { pageContext });
+    let completeness = evaluatePlanCompleteness(
+      validatedPlan,
+      intent,
+      safetyValidation
+    );
+
+    // Bounded single-attempt completeness refinement if constraints or intermediate steps were omitted
+    if (
+      completeness.status === 'INCOMPLETE' &&
+      (completeness.missingConstraints.length > 0 || completeness.missingSteps.length > 0)
+    ) {
+      try {
+        const feedback = [
+          'Your previous plan was flagged INCOMPLETE.',
+          completeness.missingSteps.length > 0
+            ? `Missing steps: ${completeness.missingSteps.join('; ')}`
+            : '',
+          completeness.missingConstraints.length > 0
+            ? `Omitted constraints/entities that MUST appear in planned actions (search text, filter clicks, or inspection steps): ${completeness.missingConstraints.join(', ')}`
+            : '',
+          'Regenerate a complete, ordered plan using ONLY supported Phase 2 actions and preserve all omitted constraints/entities.',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const refined = await structuredAiService.runStructuredPrompt({
+          templateId: ACTION_PLANNING_TEMPLATE_ID,
+          templateVersion: ACTION_PLANNING_TEMPLATE_VERSION,
+          variables: {
+            ...variables,
+            refinementFeedback: feedback,
+          },
+          responseSchema: modelPlanOutputSchema,
+        });
+
+        const refinedPlan = validateAndNormalizePlan(refined.data, intent);
+        const refinedSafety = validatePlanSafety(refinedPlan, { pageContext });
+        const refinedCompleteness = evaluatePlanCompleteness(
+          refinedPlan,
+          intent,
+          refinedSafety
+        );
+
+        if (
+          refinedSafety.valid &&
+          (refinedCompleteness.complete ||
+            refinedCompleteness.missingConstraints.length <
+              completeness.missingConstraints.length)
+        ) {
+          validatedPlan = refinedPlan;
+          safetyValidation = refinedSafety;
+          completeness = refinedCompleteness;
+        }
+      } catch {
+        // Keep original validated plan and INCOMPLETE status rather than fabricating
+      }
+    }
+
+    if (completeness.limitations.length > 0 && validatedPlan.limitations.length === 0) {
+      validatedPlan.limitations = completeness.limitations;
+    }
 
     return {
       data: validatedPlan,
-      validation: safetyValidation,
+      validation: {
+        ...safetyValidation,
+        completeness,
+      },
+      completeness,
       meta,
     };
   }
