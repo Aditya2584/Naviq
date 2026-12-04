@@ -15,6 +15,7 @@ import {
 } from './domUtils.js';
 import { identifyElement } from './elementIdentifier.js';
 import {
+  getObservationEpoch,
   registerElementReference,
   resetElementRegistry,
 } from './elementRegistry.js';
@@ -55,6 +56,7 @@ const CANDIDATE_SELECTOR = [
   '[role="link"]',
   '[role="tab"]',
   '[role="textbox"]',
+  '[role="searchbox"]',
   '[role="checkbox"]',
   '[role="radio"]',
   '[role="combobox"]',
@@ -101,7 +103,7 @@ function classifyElement(el) {
 
   if (role === 'checkbox') return 'checkbox';
   if (role === 'radio') return 'radio';
-  if (role === 'textbox') return 'text-input';
+  if (role === 'textbox' || role === 'searchbox') return 'text-input';
   if (role === 'button' || role === 'link' || role === 'tab') return 'clickable';
   if (OTHER_CONTROL_ROLES.has(role)) return 'other-control';
 
@@ -240,6 +242,65 @@ export function detectInteractiveElements(customLimits = {}) {
         ? (el.getAttribute('type') || 'text').toLowerCase()
         : null;
 
+    let hrefHostname = '';
+    let hrefDomain = '';
+    let hrefPath = '';
+    let normalizedHref = '';
+    if (el.tagName === 'A' && el.hasAttribute('href')) {
+      const rawHref = el.getAttribute('href') || '';
+      const resolvedHref = typeof el.href === 'string' && el.href ? el.href : rawHref;
+      if (/^https?:\/\//i.test(resolvedHref)) {
+        try {
+          const parsedHref = new URL(resolvedHref);
+          hrefHostname = parsedHref.hostname.toLowerCase();
+          const hostParts = hrefHostname.replace(/^www\./, '').split('.');
+          hrefDomain =
+            hostParts.length >= 2
+              ? hostParts.slice(-2).join('.')
+              : hrefHostname;
+          hrefPath = normalizeText(parsedHref.pathname || '/', 120);
+
+          // Conservative URL normalization: preserve path segments, query params, and non-empty hash
+          const normHost = hrefHostname;
+          const normPath =
+            parsedHref.pathname.length > 1 && parsedHref.pathname.endsWith('/')
+              ? parsedHref.pathname.slice(0, -1)
+              : parsedHref.pathname || '/';
+          const sortedParams = [...parsedHref.searchParams.entries()].sort((a, b) =>
+            a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])
+          );
+          const normSearch =
+            sortedParams.length > 0
+              ? `?${new URLSearchParams(sortedParams).toString()}`
+              : '';
+          const normHash =
+            parsedHref.hash && parsedHref.hash !== '#' ? parsedHref.hash : '';
+          normalizedHref = `${parsedHref.protocol}//${normHost}${normPath}${normSearch}${normHash}`;
+        } catch {
+          // Ignore malformed href
+        }
+      }
+    }
+
+    const isSubmitButton =
+      (el.tagName === 'INPUT' && inputType === 'submit') ||
+      (el.tagName === 'BUTTON' &&
+        ((el.getAttribute('type') || '').toLowerCase() === 'submit' ||
+          (!el.hasAttribute('type') && context.inForm)));
+
+    const titleAttr = normalizeText(el.getAttribute('title') || '', limits.maxLabelLength);
+    let ariaDescription = '';
+    const describedBy = el.getAttribute('aria-describedby');
+    if (describedBy && typeof document.getElementById === 'function') {
+      ariaDescription = normalizeText(
+        describedBy
+          .split(/\s+/)
+          .map((id) => document.getElementById(id)?.innerText || '')
+          .join(' '),
+        limits.maxLabelLength
+      );
+    }
+
     const elementId = `element-${interactiveElements.length + 1}`;
     const elementRecord = {
       elementId,
@@ -248,7 +309,14 @@ export function detectInteractiveElements(customLimits = {}) {
       label,
       text: visibleText,
       placeholder,
+      title: titleAttr,
+      ariaDescription,
       inputType,
+      isSubmitButton,
+      hrefHostname,
+      hrefDomain,
+      hrefPath,
+      normalizedHref,
       name: normalizeText(el.getAttribute('name') || '', limits.maxLabelLength),
       role: normalizeText(el.getAttribute('role') || '', limits.maxLabelLength),
       aria: extractAriaAttributes(el),
@@ -271,7 +339,20 @@ export function detectInteractiveElements(customLimits = {}) {
       inForm: context.inForm,
       formId: context.formId,
       formName: context.formName,
+      inMain: Boolean(context.inMain),
+      inHeader: Boolean(context.inHeader),
+      inDialog: Boolean(context.inDialog),
+      inNavOrFooter: Boolean(context.inNavOrFooter),
+      inSearchRegion: Boolean(context.inSearchRegion),
+      inMenu: Boolean(context.inMenu),
+      region: context.region || 'page',
+      isIconOnly: Boolean(context.isIconOnly),
+      isSearchControl: Boolean(context.isSearchControl),
+      expandable: context.expandable || null,
+      headingText: context.headingText || '',
+      siblingContext: context.siblingContext || '',
       containerContext: context.container,
+      observationEpoch: getObservationEpoch(),
     };
 
     registerElementReference(elementId, el, elementRecord);
@@ -289,5 +370,6 @@ export function detectInteractiveElements(customLimits = {}) {
   return {
     interactiveElements,
     summary,
+    observationEpoch: getObservationEpoch(),
   };
 }

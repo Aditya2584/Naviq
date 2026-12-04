@@ -82,6 +82,7 @@ export function createAgentOrchestratorService(config, deps = {}) {
       : () => true;
 
   const inFlightTasks = new Set();
+  const activeAiControllers = new Map(); // taskId -> AbortController
   const pendingExecutions = new Map(); // correlationId -> { resolve, timer }
   const pendingObservations = new Map(); // correlationId -> { resolve, timer }
   const activeLoopTasks = new Set();
@@ -212,7 +213,11 @@ export function createAgentOrchestratorService(config, deps = {}) {
     return failed;
   }
 
-  async function runPlanningAndValidation(task, intent, pageContext) {
+  async function runPlanningAndValidation(task, intent, pageContext, aiOptions = {}) {
+    if (aiOptions.signal?.aborted) {
+      throw new AiServiceError(499, 'AI_CANCELLED', 'Task was cancelled before planning.');
+    }
+
     let current = await persistTransition(
       task,
       TASK_LIFECYCLE_STATES.PLANNING,
@@ -222,7 +227,8 @@ export function createAgentOrchestratorService(config, deps = {}) {
 
     const planResult = await actionPlannerService.generateActionPlan(
       intent,
-      pageContext
+      pageContext,
+      { taskId: task.taskId, signal: aiOptions.signal }
     );
     const plan = planResult.data;
     const validation = planResult.validation;
@@ -290,6 +296,8 @@ export function createAgentOrchestratorService(config, deps = {}) {
       );
       emitForTask(awaiting, 'task:plan-ready', {
         plan,
+        validation,
+        planHash: validation?.integrity?.hash || null,
         completeness,
         approvalStatus: awaiting.approvalStatus,
       });
@@ -311,6 +319,8 @@ export function createAgentOrchestratorService(config, deps = {}) {
     );
     emitForTask(ready, 'task:plan-ready', {
       plan,
+      validation,
+      planHash: validation?.integrity?.hash || null,
       completeness,
       approvalStatus: ready.approvalStatus,
     });
@@ -341,6 +351,8 @@ export function createAgentOrchestratorService(config, deps = {}) {
     }
 
     inFlightTasks.add(taskId);
+    const aiController = new AbortController();
+    activeAiControllers.set(taskId, aiController);
     let task = null;
 
     try {
@@ -381,7 +393,10 @@ export function createAgentOrchestratorService(config, deps = {}) {
         'Analyzing natural-language instruction.'
       );
 
-      const intentResult = await intentService.understandIntent(instruction);
+      const intentResult = await intentService.understandIntent(instruction, {
+        taskId,
+        signal: aiController.signal,
+      });
       const intent = intentResult.data;
 
       if (intent.status === 'UNSUPPORTED' || intent.status === 'INVALID') {
@@ -418,10 +433,16 @@ export function createAgentOrchestratorService(config, deps = {}) {
         return { data: task, meta: intentResult.meta };
       }
 
-      task = await runPlanningAndValidation(task, intent, pageContext);
+      task = await runPlanningAndValidation(task, intent, pageContext, {
+        signal: aiController.signal,
+      });
       return { data: task, meta: intentResult.meta };
     } catch (error) {
-      if (task && !isTerminalState(task.currentState)) {
+      const latestStored = await taskRepository.findByTaskId(taskId).catch(() => null);
+      if (latestStored && isTerminalState(latestStored.currentState)) {
+        throw error;
+      }
+      if (task && !isTerminalState(task.currentState) && error?.code !== 'AI_CANCELLED') {
         const code = error?.code || 'ORCHESTRATION_ERROR';
         const message =
           error instanceof AiServiceError
@@ -431,6 +452,7 @@ export function createAgentOrchestratorService(config, deps = {}) {
       }
       throw error;
     } finally {
+      activeAiControllers.delete(taskId);
       inFlightTasks.delete(taskId);
     }
   }
@@ -466,6 +488,8 @@ export function createAgentOrchestratorService(config, deps = {}) {
     }
 
     inFlightTasks.add(taskId);
+    const aiController = new AbortController();
+    activeAiControllers.set(taskId, aiController);
     let task = existing;
 
     try {
@@ -493,7 +517,8 @@ export function createAgentOrchestratorService(config, deps = {}) {
 
       const clarifiedResult = await intentService.clarifyIntent(
         task.intentUnderstanding,
-        response
+        response,
+        { taskId, signal: aiController.signal }
       );
       const intent = clarifiedResult.data;
 
@@ -531,10 +556,16 @@ export function createAgentOrchestratorService(config, deps = {}) {
         return { data: task, meta: clarifiedResult.meta };
       }
 
-      task = await runPlanningAndValidation(task, intent, pageContext);
+      task = await runPlanningAndValidation(task, intent, pageContext, {
+        signal: aiController.signal,
+      });
       return { data: task, meta: clarifiedResult.meta };
     } catch (error) {
-      if (task && !isTerminalState(task.currentState)) {
+      const latestStored = await taskRepository.findByTaskId(taskId).catch(() => null);
+      if (latestStored && isTerminalState(latestStored.currentState)) {
+        throw error;
+      }
+      if (task && !isTerminalState(task.currentState) && error?.code !== 'AI_CANCELLED') {
         const code = error?.code || 'ORCHESTRATION_ERROR';
         const message =
           error instanceof AiServiceError
@@ -544,6 +575,7 @@ export function createAgentOrchestratorService(config, deps = {}) {
       }
       throw error;
     } finally {
+      activeAiControllers.delete(taskId);
       inFlightTasks.delete(taskId);
     }
   }
@@ -568,6 +600,11 @@ export function createAgentOrchestratorService(config, deps = {}) {
 
     if (!changed) {
       return { data: cancelled, changed: false };
+    }
+
+    const activeAi = activeAiControllers.get(taskId);
+    if (activeAi) {
+      activeAi.abort();
     }
 
     const activeCorrelationId = existing.activeExecution?.correlationId || null;
@@ -790,7 +827,11 @@ export function createAgentOrchestratorService(config, deps = {}) {
       : null;
 
     if (decision.strategy === RECOVERY_STRATEGIES.REQUEST_CLARIFICATION) {
-      const question = `Multiple targets matched step ${record.stepNumber} ("${failedAction?.description || record.actionId}"). Please clarify which element to interact with.`;
+      const detailSuffix =
+        record.error?.message && /multiple matching elements/i.test(record.error.message)
+          ? ` ${record.error.message}`
+          : '';
+      const question = `Multiple targets matched step ${record.stepNumber} ("${failedAction?.description || record.actionId}").${detailSuffix} Please clarify which element to interact with.`;
       const prevIntent = recovering.intentUnderstanding || {};
       const updatedIntent = {
         ...prevIntent,
@@ -902,6 +943,23 @@ export function createAgentOrchestratorService(config, deps = {}) {
     }
 
     // RECOVERY_STRATEGIES.REPLAN_TASK (max 1 per task)
+    if (decision.refreshObservation && !freshPageContext) {
+      const failedObs = await failTaskSafely(
+        recovering,
+        'OBSERVATION_UNAVAILABLE',
+        'Unable to observe the active page for recovery replanning.'
+      );
+      emitForTask(failedObs, 'task:recovery-failed', {
+        actionId: record.actionId,
+        category: classification.category,
+        reason: 'Fresh page observation was unavailable for replanning.',
+        requiresUserIntervention: false,
+        message: 'Could not inspect the active page to replan safely.',
+      });
+      settlePendingExecution(outcome.correlationId, failedObs);
+      return failedObs;
+    }
+
     const nextStats = {
       ...recoveryStats,
       replanCount: (recoveryStats.replanCount || 0) + 1,
@@ -922,6 +980,8 @@ export function createAgentOrchestratorService(config, deps = {}) {
       message: 'Refreshing context and replanning remaining steps.',
     });
 
+    const replanController = new AbortController();
+    activeAiControllers.set(recovering.taskId, replanController);
     try {
       const replannedTask = await runPlanningAndValidation(
         {
@@ -932,7 +992,8 @@ export function createAgentOrchestratorService(config, deps = {}) {
           recoveryHistory: [...(recovering.recoveryHistory || []), recEntry],
         },
         recovering.intentUnderstanding,
-        freshPageContext
+        freshPageContext,
+        { signal: replanController.signal }
       );
       if (replannedTask.currentState === TASK_LIFECYCLE_STATES.READY_FOR_EXECUTION) {
         emitForTask(replannedTask, 'task:recovery-succeeded', {
@@ -944,8 +1005,18 @@ export function createAgentOrchestratorService(config, deps = {}) {
       settlePendingExecution(outcome.correlationId, replannedTask);
       return replannedTask;
     } catch (replanErr) {
+      const latestStored = await taskRepository.findByTaskId(recovering.taskId).catch(() => null);
+      if (latestStored && isTerminalState(latestStored.currentState)) {
+        settlePendingExecution(outcome.correlationId, latestStored);
+        return latestStored;
+      }
+      // Preserve existing validated plan & execution records if replanning fails (e.g., AI timeout)
       const failed = await failTaskSafely(
-        recovering,
+        {
+          ...recovering,
+          recoveryStats: nextStats,
+          recoveryHistory: [...(recovering.recoveryHistory || []), recEntry],
+        },
         replanErr?.code || 'RECOVERY_REPLAN_FAILED',
         replanErr?.message || 'Recovery replanning failed.'
       );
@@ -958,6 +1029,8 @@ export function createAgentOrchestratorService(config, deps = {}) {
       });
       settlePendingExecution(outcome.correlationId, failed);
       return failed;
+    } finally {
+      activeAiControllers.delete(recovering.taskId);
     }
   }
 
@@ -1097,6 +1170,17 @@ export function createAgentOrchestratorService(config, deps = {}) {
       verificationCriteria: targetAction.verificationRequirement,
       riskLevel: targetAction.riskLevel,
       requiresApproval: Boolean(targetAction.requiresApproval),
+      taskContext: {
+        originalInstruction: existing.originalInstruction || null,
+        goal: existing.intentUnderstanding?.goal || null,
+        actionDescription: targetAction.description || null,
+        constraints: Array.isArray(existing.intentUnderstanding?.constraints)
+          ? existing.intentUnderstanding.constraints
+              .map((c) => c?.value || c?.raw || '')
+              .filter(Boolean)
+              .slice(0, 10)
+          : [],
+      },
       timestamp: new Date(now).toISOString(),
       expiresAt: new Date(now + timeoutMs).toISOString(),
     });
@@ -1362,6 +1446,37 @@ export function createAgentOrchestratorService(config, deps = {}) {
           afterStep.currentState !== TASK_LIFECYCLE_STATES.READY_FOR_EXECUTION
         ) {
           break;
+        }
+
+        // Refresh page observation after navigation or trigger clicks when remaining steps exist
+        const lastExecuted = afterStep.executedActions?.[afterStep.executedActions.length - 1];
+        const hasRemainingSteps = (afterStep.currentActionIndex || 0) < actions.length;
+        const isMaterialPageChange =
+          lastExecuted?.status === 'SUCCESS' &&
+          (lastExecuted.actionType === 'NAVIGATE' ||
+            lastExecuted.actionType === 'BACK' ||
+            lastExecuted.actionType === 'FORWARD' ||
+            lastExecuted.actionType === 'RELOAD' ||
+            (lastExecuted.actionType === 'CLICK' &&
+              /\b(search|menu|dialog|modal|expand|open)\b/i.test(nextAction?.description || '')));
+
+        const shouldProactivelyObserve =
+          hasRemainingSteps &&
+          isMaterialPageChange &&
+          (deps.enablePostActionObservation === true ||
+            (typeof deps.observePageContext !== 'function' && config?.env !== 'test'));
+
+        if (shouldProactivelyObserve) {
+          const freshCtx = await observeActivePage(
+            afterStep,
+            deps.postActionObserveTimeoutMs ?? 2000
+          );
+          if (freshCtx) {
+            await taskRepository.save({
+              ...afterStep,
+              lastObservedContext: freshCtx,
+            });
+          }
         }
 
         if (afterStep.pauseRequested) {

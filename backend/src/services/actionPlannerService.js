@@ -22,7 +22,7 @@ export function createActionPlannerService(config, deps = {}) {
   const structuredAiService =
     deps.structuredAiService || createStructuredAiService(config, deps);
 
-  async function generateActionPlan(rawIntent, rawPageContext = null) {
+  async function generateActionPlan(rawIntent, rawPageContext = null, options = {}) {
     const parsedIntent = intentRepresentationSchema.safeParse(rawIntent);
     if (!parsedIntent.success) {
       throw new AiServiceError(
@@ -82,6 +82,10 @@ export function createActionPlannerService(config, deps = {}) {
         templateVersion: ACTION_PLANNING_TEMPLATE_VERSION,
         variables,
         responseSchema: modelPlanOutputSchema,
+        requestId: options.requestId,
+        taskId: options.taskId,
+        operation: 'generate-action-plan',
+        signal: options.signal,
       });
 
     let validatedPlan = validateAndNormalizePlan(modelPlan, intent);
@@ -119,6 +123,10 @@ export function createActionPlannerService(config, deps = {}) {
             refinementFeedback: feedback,
           },
           responseSchema: modelPlanOutputSchema,
+          requestId: options.requestId,
+          taskId: options.taskId,
+          operation: 'refine-action-plan',
+          signal: options.signal,
         });
 
         const refinedPlan = validateAndNormalizePlan(refined.data, intent);
@@ -146,6 +154,19 @@ export function createActionPlannerService(config, deps = {}) {
 
     if (completeness.limitations.length > 0 && validatedPlan.limitations.length === 0) {
       validatedPlan.limitations = completeness.limitations;
+    }
+
+    // Ensure returned plan actions match the exact normalized riskLevel/requiresApproval used for hashing
+    if (safetyValidation.valid && Array.isArray(safetyValidation.actionAssessments)) {
+      validatedPlan = {
+        ...validatedPlan,
+        actions: validatedPlan.actions.map((act, idx) => ({
+          ...act,
+          riskLevel: safetyValidation.actionAssessments[idx]?.effectiveRiskLevel ?? act.riskLevel,
+          requiresApproval:
+            safetyValidation.actionAssessments[idx]?.requiresApproval ?? Boolean(act.requiresApproval),
+        })),
+      };
     }
 
     return {

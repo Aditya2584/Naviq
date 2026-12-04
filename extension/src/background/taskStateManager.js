@@ -236,15 +236,17 @@ export async function handleSubmitTask(
       : `task-${Date.now()}`;
 
   try {
-    await persistTaskState(
-      {
-        ...EMPTY_TASK_STATE,
-        taskId,
-        sessionId,
-        instruction: trimmed,
-        status: TASK_STATES.SUBMITTING,
-      },
-      deps.storage
+    await enqueueStateMutation(() =>
+      persistTaskState(
+        {
+          ...EMPTY_TASK_STATE,
+          taskId,
+          sessionId,
+          instruction: trimmed,
+          status: TASK_STATES.SUBMITTING,
+        },
+        deps.storage
+      )
     );
 
     const apiRes = await submitFn({
@@ -829,13 +831,47 @@ export async function handleTaskSocketEvent(
     }
 
     if (eventName === SOCKET_EVENTS.TASK_PLAN_READY) {
+      const incomingPlan = payload.plan ?? null;
+      const incomingValidation = payload.validation ?? null;
+      const incomingHash =
+        payload.planHash ??
+        incomingValidation?.integrity?.hash ??
+        null;
+
+      // Ignore stale plan-ready events for a different plan once current task completed
+      if (
+        TERMINAL_TASK_STATES.has(current.status) &&
+        current.plan?.planId &&
+        incomingPlan?.planId &&
+        current.plan.planId !== incomingPlan.planId
+      ) {
+        return current;
+      }
+
+      const isNewPlan =
+        Boolean(incomingPlan?.planId) &&
+        Boolean(current.plan?.planId) &&
+        incomingPlan.planId !== current.plan.planId;
+
+      const nextValidation = incomingValidation
+        ? incomingValidation
+        : incomingHash
+          ? {
+              ...(current.validation || {}),
+              integrity: { algorithm: 'sha256', hash: incomingHash },
+            }
+          : current.validation;
+
       return persistTaskState(
         {
           ...current,
           status: payload.currentState || current.status,
-          plan: payload.plan ?? current.plan,
+          plan: incomingPlan ?? current.plan,
+          validation: nextValidation,
           completeness: payload.completeness ?? current.completeness,
           approvalStatus: payload.approvalStatus || current.approvalStatus,
+          currentActionIndex: isNewPlan ? 0 : current.currentActionIndex,
+          executedActions: isNewPlan ? [] : current.executedActions,
         },
         storage
       );

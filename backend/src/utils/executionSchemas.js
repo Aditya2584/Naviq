@@ -39,6 +39,16 @@ export const executionActionRequestSchema = z
     }),
     riskLevel: z.enum(RISK_LEVELS),
     requiresApproval: z.boolean(),
+    taskContext: z
+      .object({
+        originalInstruction: z.string().max(1000).nullable().optional(),
+        goal: z.string().max(400).nullable().optional(),
+        actionDescription: z.string().max(400).nullable().optional(),
+        constraints: z.array(z.string().max(200)).max(20).optional().default([]),
+      })
+      .nullable()
+      .optional()
+      .default(null),
     timestamp: safeNonEmptyString({ min: 10, max: 40, field: 'timestamp' }),
     expiresAt: safeNonEmptyString({ min: 10, max: 40, field: 'expiresAt' }),
   })

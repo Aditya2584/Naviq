@@ -75,6 +75,8 @@ export const semanticTargetSchema = z
         .optional()
     ),
     contextDescription: optionalNullableString(240),
+    urlHint: optionalNullableString(240),
+    domainHint: optionalNullableString(120),
   })
   .strict();
 
@@ -154,6 +156,10 @@ export const pageContextSchema = z
     buttons: z.array(z.any()).max(100).optional(),
     inputs: z.array(z.any()).max(100).optional(),
     forms: z.array(z.any()).max(50).optional(),
+    dialogs: z.array(z.any()).max(20).optional(),
+    searchInterfaces: z.any().optional(),
+    observedAt: z.string().max(64).optional(),
+    observationEpoch: z.number().int().min(0).optional(),
   })
   .strict();
 

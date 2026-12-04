@@ -475,7 +475,9 @@ export function executeAction(rawAction) {
   // 1. Resolve target description (with max-1 safe recovery if STALE_ELEMENT)
   let recoveryAttempted = false;
   let recoverySucceeded = false;
-  let resolution = resolveTarget(target);
+  let resolution = resolveTarget(target, {
+    resolutionContext: rawAction?.resolutionContext || null,
+  });
 
   if (!resolution.success && resolution.status === TARGET_STATUS.STALE_ELEMENT) {
     recoveryAttempted = true;
@@ -501,14 +503,16 @@ export function executeAction(rawAction) {
       errorMessage: resolution.error || 'Unable to resolve target element.',
       errorDetails: {
         candidates: resolution.candidates || [],
+        resolutionDiagnostics: resolution.diagnostics || null,
       },
     });
   }
 
   const targetElementId = resolution.data.elementId;
+  const expectedEpoch = resolution.groundedTarget?.observationEpoch ?? null;
 
-  // 2. Obtain live DOM node and re-verify visibility & enabled state
-  const refResult = resolveElementReference(targetElementId);
+  // 2. Obtain live DOM node and re-verify visibility, enabled state, and observation epoch
+  const refResult = resolveElementReference(targetElementId, expectedEpoch);
   if (refResult.status !== 'FOUND' || !refResult.element) {
     return buildResult({
       success: false,

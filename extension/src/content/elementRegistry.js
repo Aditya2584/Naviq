@@ -7,6 +7,11 @@ import { isElementVisible } from './domUtils.js';
 
 const REFERENCE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const registry = new Map();
+let observationEpoch = 1;
+
+export function getObservationEpoch() {
+  return observationEpoch;
+}
 
 function pruneExpiredReferences(now = Date.now()) {
   for (const [id, entry] of registry.entries()) {
@@ -21,6 +26,7 @@ function pruneExpiredReferences(now = Date.now()) {
  */
 export function resetElementRegistry() {
   registry.clear();
+  observationEpoch += 1;
 }
 
 /**
@@ -38,6 +44,7 @@ export function registerElementReference(elementId, domElement, metadata) {
     ref: new WeakRef(domElement),
     url: window.location.href,
     createdAt: Date.now(),
+    observationEpoch,
     snapshot: {
       tagName: domElement.tagName,
       category: metadata.category,
@@ -53,7 +60,7 @@ export function registerElementReference(elementId, domElement, metadata) {
  * @param {string} elementId
  * @returns {{ status: 'FOUND' | 'NOT_FOUND' | 'STALE_ELEMENT', element: Element | null, snapshot: object | null, reason: string | null }}
  */
-export function resolveElementReference(elementId) {
+export function resolveElementReference(elementId, expectedEpoch = null) {
   const entry = registry.get(elementId);
   if (!entry) {
     return {
@@ -61,6 +68,16 @@ export function resolveElementReference(elementId) {
       element: null,
       snapshot: null,
       reason: `No active reference found for "${elementId}".`,
+    };
+  }
+
+  if (expectedEpoch !== null && expectedEpoch !== undefined && entry.observationEpoch !== expectedEpoch) {
+    registry.delete(elementId);
+    return {
+      status: 'STALE_ELEMENT',
+      element: null,
+      snapshot: null,
+      reason: `Reference "${elementId}" belongs to an older page observation.`,
     };
   }
 
@@ -124,6 +141,7 @@ export function resolveElementReference(elementId) {
     status: 'FOUND',
     element: domElement,
     snapshot: entry.snapshot,
+    observationEpoch: entry.observationEpoch,
     reason: null,
   };
 }

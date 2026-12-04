@@ -174,6 +174,20 @@ export function loadEnvConfig(sourceEnv = process.env, options = {}) {
     { min: 1000, max: 120000 }
   );
 
+  const aiMaxRetries = parsePositiveInt(
+    sourceEnv.AI_MAX_RETRIES,
+    1,
+    'AI_MAX_RETRIES',
+    { min: 0, max: 3 }
+  );
+
+  const aiRetryBaseDelayMs = parsePositiveInt(
+    sourceEnv.AI_RETRY_BASE_DELAY_MS,
+    500,
+    'AI_RETRY_BASE_DELAY_MS',
+    { min: 50, max: 5000 }
+  );
+
   const enableAiTestEndpoint =
     String(sourceEnv.ENABLE_AI_TEST_ENDPOINT || '').toLowerCase() === 'true';
 
@@ -190,6 +204,8 @@ export function loadEnvConfig(sourceEnv = process.env, options = {}) {
     geminiApiKey,
     geminiModel,
     aiRequestTimeoutMs,
+    aiMaxRetries,
+    aiRetryBaseDelayMs,
     enableAiTestEndpoint,
     isProduction: nodeEnv === 'production',
     isDevelopment: nodeEnv === 'development',

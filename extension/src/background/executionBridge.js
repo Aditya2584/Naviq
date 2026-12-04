@@ -128,8 +128,30 @@ export async function handleIncomingExecutionRequest(rawPayload, deps = {}) {
   }
 
   const storedPlan = taskState.plan;
-  const storedHash = taskState.validation?.integrity?.hash;
-  if (!storedPlan || storedPlan.planId !== request.planId || storedHash !== request.planHash) {
+  const storedHash = taskState.validation?.integrity?.hash || taskState.planHash || null;
+  if (!storedPlan || storedPlan.planId !== request.planId) {
+    console.warn('[Naviq][ExecutionBridge] Plan ID mismatch:', {
+      taskId: request.taskId,
+      expectedPlanId: storedPlan?.planId || null,
+      receivedPlanId: request.planId,
+      actionId: request.actionId,
+    });
+    const msg = 'Plan ID mismatch.';
+    emitSocket(
+      SOCKET_EVENTS.EXECUTION_ACTION_REJECTED,
+      makeRejectedPayload(request, 'PLAN_HASH_MISMATCH', msg)
+    );
+    return { accepted: false, reasonCode: 'PLAN_HASH_MISMATCH' };
+  }
+
+  if (!storedHash || storedHash !== request.planHash) {
+    console.warn('[Naviq][ExecutionBridge] Plan integrity hash mismatch:', {
+      taskId: request.taskId,
+      planId: request.planId,
+      actionId: request.actionId,
+      expectedHashPrefix: storedHash ? storedHash.slice(0, 8) : null,
+      receivedHashPrefix: request.planHash ? request.planHash.slice(0, 8) : null,
+    });
     const msg = 'Plan ID or integrity hash mismatch.';
     emitSocket(
       SOCKET_EVENTS.EXECUTION_ACTION_REJECTED,

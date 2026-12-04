@@ -28,13 +28,17 @@ export function createIntentService(config, deps = {}) {
   const structuredAiService =
     deps.structuredAiService || createStructuredAiService(config, deps);
 
-  async function understandIntent(task) {
+  async function understandIntent(task, options = {}) {
     const { data: modelOutput, meta } =
       await structuredAiService.runStructuredPrompt({
         templateId: INTENT_UNDERSTANDING_TEMPLATE_ID,
         templateVersion: INTENT_UNDERSTANDING_TEMPLATE_VERSION,
         variables: { task },
         responseSchema: intentModelOutputSchema,
+        requestId: options.requestId,
+        taskId: options.taskId,
+        operation: 'understand-intent',
+        signal: options.signal,
       });
 
     const draft = {
@@ -60,7 +64,7 @@ export function createIntentService(config, deps = {}) {
     };
   }
 
-  async function clarifyIntent(previousIntent, clarificationResponse) {
+  async function clarifyIntent(previousIntent, clarificationResponse, options = {}) {
     const parsedPrev = intentRepresentationSchema.safeParse(previousIntent);
     if (!parsedPrev.success) {
       throw new AiServiceError(
@@ -103,6 +107,10 @@ export function createIntentService(config, deps = {}) {
           clarificationResponse,
         },
         responseSchema: intentModelOutputSchema,
+        requestId: options.requestId,
+        taskId: options.taskId,
+        operation: 'clarify-intent',
+        signal: options.signal,
       });
 
     const merged = mergeClarificationSafely(

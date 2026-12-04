@@ -16,6 +16,11 @@ export function createStructuredAiService(config, deps = {}) {
     responseSchema,
     normalize = (data) => data,
     timeoutMs,
+    maxRetries,
+    requestId,
+    taskId,
+    operation,
+    signal,
   }) {
     // 1. Prompt definition & variable validation
     const { systemInstruction, userPrompt, version } = buildPrompt(
@@ -30,6 +35,11 @@ export function createStructuredAiService(config, deps = {}) {
       systemInstruction,
       schema: responseSchema,
       timeoutMs,
+      maxRetries,
+      requestId,
+      taskId,
+      operation: operation || templateId,
+      signal,
     });
 
     // 5. Response normalization

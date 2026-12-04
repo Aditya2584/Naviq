@@ -1,4 +1,9 @@
 import { detectConstraintContradictions } from './clarificationEngine.js';
+import {
+  buildCapabilityLimitationMessage,
+  detectRequestedCapabilities,
+  isUnsupportedOutputOrExtractionEntity,
+} from './capabilityRegistry.js';
 
 /**
  * Independent Plan Completeness Validation Engine for Naviq (Phase 4.7).
@@ -126,19 +131,21 @@ function detectDeterministicLimitations(intentText, intent, plan) {
     (plan.limitations || []).map((item) => item.trim()).filter(Boolean)
   );
 
+  const { unsupported } = detectRequestedCapabilities(intentText, intent);
   const nonExecutableOutcome = ['COMPARISON', 'RECOMMENDATION', 'SUMMARY', 'EXTRACTED_INFORMATION'].includes(
     intent?.expectedOutcome
   );
 
-  if (EXTRACTION_OR_ANALYSIS_PATTERN.test(intentText) || nonExecutableOutcome) {
+  if (unsupported.length > 0 || EXTRACTION_OR_ANALYSIS_PATTERN.test(intentText) || nonExecutableOutcome) {
     const hasMention = Array.from(limitations).some((item) =>
-      /\b(extract|compar|summariz|recommend|phase 2|not executable|manual|cannot automatically)\b/i.test(
+      /\b(extract|compar|summariz|recommend|phase 2|not executable|manual|cannot automatically|unsupported)\b/i.test(
         item
       )
     );
     if (!hasMention) {
       limitations.add(
-        'Structured data extraction, cross-item comparison, summarization, and recommendation synthesis are not executable actions in the current Phase 2 browser executor; browser steps prepare and display the relevant pages for review.'
+        buildCapabilityLimitationMessage(unsupported) ||
+          'Structured data extraction, cross-item comparison, summarization, and recommendation synthesis are not executable actions in the current Phase 2 browser executor; browser steps prepare and display the relevant pages for review.'
       );
     }
   }
@@ -166,7 +173,7 @@ function matchesRequirementInCorpus(req, corpus) {
   return false;
 }
 
-function traceRequirements(plan, intent, actionCorpus, limitations) {
+function traceRequirements(plan, intent, actionCorpus, limitations, intentText = '') {
   const actions = plan.actions || [];
   const hasObservationAction = actions.some((a) =>
     ['SCROLL', 'SCROLL_INTO_VIEW', 'CLICK'].includes(a.actionType)
@@ -231,6 +238,29 @@ function traceRequirements(plan, intent, actionCorpus, limitations) {
         originalText: null,
         status: REQUIREMENT_STATUSES.PRESERVED,
         reason: 'Target website/platform is addressed via navigation.',
+      });
+      continue;
+    }
+
+    // Requested information/extraction targets are outside Phase 2 execution; mark UNSUPPORTED when browser steps prepare the page and limitations document it
+    if (
+      !inActions &&
+      isUnsupportedOutputOrExtractionEntity(entity, intentText, intent) &&
+      (hasObservationAction || hasNavigateAction) &&
+      limitations.length > 0
+    ) {
+      traceability.push({
+        kind: 'entity',
+        name: entity.name,
+        value: entity.value,
+        operator: null,
+        unit: null,
+        polarity: 'INCLUDE',
+        requirementLevel: 'MANDATORY',
+        originalText: null,
+        status: REQUIREMENT_STATUSES.UNSUPPORTED,
+        reason:
+          'Requested information extraction/output is outside Phase 2 execution capabilities and is documented in limitations; browser steps navigate to and display the target page.',
       });
       continue;
     }
@@ -373,12 +403,14 @@ export function evaluatePlanCompleteness(plan, intent, safetyValidation) {
   }
 
   // 2 & 7. Unsupported capabilities & generalized per-requirement traceability
+  const capabilities = detectRequestedCapabilities(intentText, intent);
   const limitations = detectDeterministicLimitations(intentText, intent, plan);
   const requirementTraceability = traceRequirements(
     plan,
     intent,
     corpus,
-    limitations
+    limitations,
+    intentText
   );
 
   for (const item of requirementTraceability) {
@@ -452,6 +484,7 @@ export function evaluatePlanCompleteness(plan, intent, safetyValidation) {
     missingSteps,
     missingConstraints,
     requirementTraceability,
+    capabilities,
     limitations,
     warnings,
   };

@@ -11,8 +11,10 @@ function canonicalizeValue(value) {
   if (typeof value === 'object') {
     const sorted = {};
     for (const key of Object.keys(value).sort()) {
-      if (value[key] !== undefined) {
-        sorted[key] = canonicalizeValue(value[key]);
+      const prop = value[key];
+      // Treat undefined and null optional object properties identically by omitting them
+      if (prop !== undefined && prop !== null) {
+        sorted[key] = canonicalizeValue(prop);
       }
     }
     return sorted;
@@ -34,6 +36,7 @@ export function extractIntegrityPayload(plan) {
     : [];
 
   return canonicalizeValue({
+    planId: plan?.planId || '',
     goal: plan?.goal || '',
     status: plan?.status || '',
     stoppedAtApprovalBoundary: Boolean(plan?.stoppedAtApprovalBoundary),

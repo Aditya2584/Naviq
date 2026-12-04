@@ -274,6 +274,16 @@ export function mapExecutionRequestToPhase2Action(request) {
     type: BACKEND_TO_PHASE2_ACTION_TYPE[request.actionType],
     target: request.target ?? null,
     parameters: request.parameters ?? {},
+    resolutionContext: {
+      intendedAction: request.actionType,
+      expectedOutcome: request.expectedOutcome || null,
+      actionDescription: request.taskContext?.actionDescription || null,
+      originalInstruction: request.taskContext?.originalInstruction || null,
+      goal: request.taskContext?.goal || null,
+      constraints: Array.isArray(request.taskContext?.constraints)
+        ? request.taskContext.constraints
+        : [],
+    },
   };
 }
 

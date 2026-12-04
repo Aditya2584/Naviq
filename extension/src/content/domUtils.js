@@ -133,24 +133,136 @@ export function isElementObscuredInViewport(el) {
 
 export function getElementContext(el) {
   if (!el || el.nodeType !== Node.ELEMENT_NODE) {
-    return { inForm: false, formId: '', formName: '', container: null };
+    return {
+      inForm: false,
+      formId: '',
+      formName: '',
+      inMain: false,
+      inHeader: false,
+      inDialog: false,
+      inNavOrFooter: false,
+      inSearchRegion: false,
+      inMenu: false,
+      region: 'page',
+      isIconOnly: false,
+      isSearchControl: false,
+      expandable: {
+        isExpandable: false,
+        ariaExpanded: null,
+        ariaControls: '',
+        ariaHaspopup: '',
+      },
+      headingText: '',
+      siblingContext: '',
+      container: null,
+    };
   }
-  const form = el.closest('form');
-  const formId = normalizeText(form?.id || '', 80);
-  const formName = normalizeText(form?.getAttribute('name') || '', 80);
+  const safeClosest = (selector) => {
+    if (typeof el.closest !== 'function') return null;
+    try {
+      return el.closest(selector);
+    } catch {
+      return null;
+    }
+  };
+  const safeAttr = (attr) =>
+    typeof el.getAttribute === 'function' ? el.getAttribute(attr) : null;
 
-  const containerEl = el.closest(
-    'dialog, [role="dialog"], [role="listbox"], [role="menu"], [role="search"], nav, header, footer, aside, main, section, form'
+  const form = safeClosest('form');
+  const formId = normalizeText(form?.id || '', 80);
+  const formName = normalizeText(form?.getAttribute?.('name') || '', 80);
+  const formRole = normalizeText(form?.getAttribute?.('role') || '', 40).toLowerCase();
+  const formAction = normalizeText(form?.getAttribute?.('action') || '', 120).toLowerCase();
+  const inMain = Boolean(safeClosest('main, [role="main"], article'));
+  const inHeader = Boolean(safeClosest('header, [role="banner"]'));
+  const inDialog = Boolean(safeClosest('dialog[open], [role="dialog"], [role="alertdialog"]'));
+  const inNavOrFooter = Boolean(safeClosest('nav, footer, aside'));
+  const inSearchRegion = Boolean(
+    safeClosest(
+      '[role="search"], form[role="search"], form[action*="search" i], #search, .search-results, [data-testid*="search" i], [id*="search" i], [class*="search" i]'
+    )
+  );
+  const inMenu = Boolean(
+    safeClosest('[role="menu"], [role="menubar"], [role="listbox"], menu')
+  );
+
+  let region = 'page';
+  if (inDialog) region = 'dialog';
+  else if (inSearchRegion) region = 'search';
+  else if (inHeader) region = 'header';
+  else if (inNavOrFooter) region = safeClosest('footer') ? 'footer' : safeClosest('aside') ? 'aside' : 'nav';
+  else if (inMain) region = 'main';
+  else if (form) region = 'form';
+
+  const ariaExpanded = safeAttr('aria-expanded');
+  const ariaControls = normalizeText(safeAttr('aria-controls') || '', 80);
+  const ariaHaspopup = normalizeText(safeAttr('aria-haspopup') || '', 40);
+  const isExpandable =
+    ariaExpanded === 'true' ||
+    ariaExpanded === 'false' ||
+    Boolean(ariaControls) ||
+    Boolean(ariaHaspopup);
+
+  const rawText = normalizeText(el.innerText || '', 40);
+  const hasIconChild =
+    typeof el.querySelector === 'function' && Boolean(el.querySelector('svg, img, i, [class*="icon" i]'));
+  const isIconOnly =
+    (el.tagName === 'BUTTON' || safeAttr('role') === 'button' || el.tagName === 'A') &&
+    rawText.length <= 2 &&
+    (hasIconChild || Boolean(safeAttr('aria-label') || safeAttr('title')));
+
+  const searchSignalText = [
+    safeAttr('type'),
+    safeAttr('role'),
+    safeAttr('aria-label'),
+    safeAttr('title'),
+    safeAttr('placeholder'),
+    safeAttr('name'),
+    el.id,
+    ariaControls,
+    rawText,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  const isSearchControl =
+    (safeAttr('type') || '').toLowerCase() === 'search' ||
+    (safeAttr('role') || '').toLowerCase() === 'searchbox' ||
+    formRole === 'search' ||
+    /search/.test(formAction) ||
+    /\b(search|find|query)\b/i.test(searchSignalText) ||
+    (inSearchRegion && ((safeAttr('name') || '').toLowerCase() === 'q' || el.tagName === 'INPUT'));
+
+  let headingText = '';
+  if (typeof el.querySelector === 'function') {
+    const childHeading = el.querySelector('h1, h2, h3, h4');
+    headingText = normalizeText(childHeading?.innerText || '', 120);
+  }
+  if (!headingText) {
+    const headingAncestor = safeClosest('h1, h2, h3, h4');
+    headingText = normalizeText(headingAncestor?.innerText || '', 120);
+  }
+
+  // Extract safe sibling/card context (headings/labels only, never input values)
+  let siblingContext = '';
+  const itemContainer = safeClosest('li, tr, article, [role="listitem"], [role="row"]');
+  if (itemContainer && itemContainer !== el && typeof itemContainer.querySelector === 'function') {
+    const cardHeading = itemContainer.querySelector('h1, h2, h3, h4, strong, cite, legend');
+    siblingContext = normalizeText(cardHeading?.innerText || '', 80);
+  }
+
+  const containerEl = safeClosest(
+    'dialog, [role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"], [role="search"], nav, header, footer, aside, main, section, form'
   );
   let container = null;
   if (containerEl) {
     const cTag = containerEl.tagName.toLowerCase();
-    const cRole = normalizeText(containerEl.getAttribute('role') || '', 40);
+    const cRole = normalizeText(containerEl.getAttribute?.('role') || '', 40);
     let cLabel = normalizeText(
-      containerEl.getAttribute('aria-label') || containerEl.getAttribute('name') || '',
+      containerEl.getAttribute?.('aria-label') || containerEl.getAttribute?.('name') || '',
       80
     );
-    if (!cLabel) {
+    if (!cLabel && typeof containerEl.querySelector === 'function') {
       const heading = containerEl.querySelector('h1, h2, h3, legend');
       cLabel = normalizeText(heading?.innerText || '', 80);
     }
@@ -165,6 +277,23 @@ export function getElementContext(el) {
     inForm: Boolean(form),
     formId,
     formName,
+    inMain,
+    inHeader,
+    inDialog,
+    inNavOrFooter,
+    inSearchRegion,
+    inMenu,
+    region,
+    isIconOnly,
+    isSearchControl,
+    expandable: {
+      isExpandable,
+      ariaExpanded: ariaExpanded === 'true' || ariaExpanded === 'false' ? ariaExpanded : null,
+      ariaControls,
+      ariaHaspopup,
+    },
+    headingText,
+    siblingContext,
     container,
   };
 }
